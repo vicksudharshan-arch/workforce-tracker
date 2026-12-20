@@ -1,3 +1,5 @@
+import { scrub, scrubContext } from "./privacy";
+
 type LovableErrorOptions = {
   mechanism?: "manual" | "onerror" | "unhandledrejection" | "react_error_boundary";
   handled?: boolean;
@@ -25,12 +27,26 @@ declare global {
 
 export function reportLovableError(error: unknown, context: Record<string, unknown> = {}) {
   if (typeof window === "undefined") return;
+  // Privacy: this app handles HR data. Never forward the raw error object, and
+  // scrub any employee names, responsibilities or salary figures from the text.
+  const rawMessage =
+    error instanceof Response
+      ? `Response ${error.status}`
+      : error instanceof Error
+        ? error.message
+        : String(error);
+  const message = scrub(rawMessage);
+  const stack = error instanceof Error && error.stack ? scrub(error.stack) : undefined;
+  const safeError = new Error(message);
+  safeError.name = error instanceof Error ? error.name : "Error";
+  if (stack !== undefined) safeError.stack = stack;
+
   window.__lovableEvents?.captureException?.(
-    error,
+    safeError,
     {
       source: "react_error_boundary",
       route: window.location.pathname,
-      ...context,
+      ...scrubContext(context),
     },
     {
       mechanism: "react_error_boundary",
@@ -41,15 +57,6 @@ export function reportLovableError(error: unknown, context: Record<string, unkno
   // Prod React does not rethrow boundary-caught errors to window.onerror, so the
   // editor's telemetry never sees them. Forward to lovable.js's reporting hook,
   // which is present only inside the editor preview.
-  // Loaders and server fns commonly throw a raw Response; String(it) is the
-  // opaque "[object Response]", so pull out the status and URL instead.
-  const message =
-    error instanceof Response
-      ? `Response ${error.status}${error.url ? ` at ${error.url}` : ""}`
-      : error instanceof Error
-        ? error.message
-        : String(error);
-  const stack = error instanceof Error ? error.stack : undefined;
   window.__lovableReportRuntimeError?.({
     message,
     ...(stack !== undefined && { stack }),

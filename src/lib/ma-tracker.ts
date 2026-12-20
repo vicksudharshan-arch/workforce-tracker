@@ -8,6 +8,8 @@ export type Employee = {
   org: Org;
   salary: number;
   responsibilities: string[];
+  /** Data-quality notes raised on import (e.g. missing salary). */
+  flags?: string[];
 };
 
 export type Overlap = {
@@ -153,25 +155,5 @@ export const seedEmployees: Employee[] = [
   },
 ];
 
-const STORAGE_KEY = "ma-org-tracker:v1";
-
-export function loadEmployees(): Employee[] {
-  if (typeof window === "undefined") return seedEmployees;
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return seedEmployees;
-    const parsed = JSON.parse(raw) as Employee[];
-    return Array.isArray(parsed) ? parsed : seedEmployees;
-  } catch {
-    return seedEmployees;
-  }
-}
-
-export function saveEmployees(employees: Employee[]) {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(employees));
-  } catch {
-    /* storage unavailable */
-  }
-}
+/** Key used by the first version of the app. Kept only so it can be migrated or erased. */
+export const LEGACY_STORAGE_KEY = "ma-org-tracker:v1";

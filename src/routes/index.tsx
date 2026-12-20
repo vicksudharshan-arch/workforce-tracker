@@ -1,63 +1,46 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
-import {
-  AlertTriangle,
-  ArrowLeftRight,
-  Building2,
-  Layers,
-  Plus,
-  RotateCcw,
-  Trash2,
-  Users,
-  Wallet,
-} from "lucide-react";
-
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { Progress } from "@/components/ui/progress";
-import { Separator } from "@/components/ui/separator";
-import { Toaster } from "@/components/ui/sonner";
+import { AlertTriangle, ArrowRight, Layers, Users, Wallet } from "lucide-react";
 import { toast } from "sonner";
 
+import { DataStep } from "@/components/tracker/DataStep";
+import { OverlapsStep } from "@/components/tracker/OverlapsStep";
+import { PrivacyBar } from "@/components/tracker/PrivacyBar";
+import { ScenarioBar } from "@/components/tracker/ScenarioBar";
+import { SimulateStep } from "@/components/tracker/SimulateStep";
+import { SmartMatching } from "@/components/tracker/SmartMatching";
+import { Button } from "@/components/ui/button";
+import { Toaster } from "@/components/ui/sonner";
+import { normalize, seedEmployees, type Employee } from "@/lib/ma-tracker";
+import { setSensitiveTerms } from "@/lib/privacy";
 import {
-  ORG_LABEL,
-  formatCurrency,
-  findOverlaps,
-  loadEmployees,
-  normalize,
-  parseResponsibilities,
-  saveEmployees,
-  seedEmployees,
-  type Employee,
-  type Org,
-} from "@/lib/ma-tracker";
+  buildAliasMap,
+  compareScenarios,
+  formatMoney,
+  groupKey,
+  simulate,
+  uniquePhrases,
+  type CostMethod,
+  type Currency,
+  type MatchGroup,
+  type RoleStatus,
+  type Scenario,
+} from "@/lib/simulation";
+import { eraseStorage, loadSaved, saveState } from "@/lib/storage";
 
-const title = "Merger Role Overlap Tracker";
+const title =
+  "Merger Role Overlap Tracker: find duplicated roles and payroll overlap, privately in your browser";
 const description =
-  "Map employees, responsibilities and salaries across two merging organizations, then surface duplicated roles and the redundant payroll they represent.";
+  "Find duplicated roles and payroll overlap between two merging organizations, privately in your browser. Your HR data is never uploaded.";
 
 export const Route = createFileRoute("/")({
+  validateSearch: (search: Record<string, unknown>): { step?: string } => {
+    const step = search["step"];
+    return typeof step === "string" ? { step } : {};
+  },
   head: () => ({
     meta: [
-      { title: `${title} | Integration Planning` },
+      { title },
       { name: "description", content: description },
       { property: "og:title", content: title },
       { property: "og:description", content: description },
@@ -68,358 +51,352 @@ export const Route = createFileRoute("/")({
   component: Index,
 });
 
-const emptyForm = {
-  name: "",
-  title: "",
-  department: "",
-  org: "acquirer" as Org,
-  salary: "",
-  responsibilities: "",
+const STEPS = [
+  { id: "data", label: "Add data" },
+  { id: "overlaps", label: "Review overlaps" },
+  { id: "simulate", label: "Simulate & export" },
+] as const;
+type StepId = (typeof STEPS)[number]["id"];
+
+type AppState = {
+  scenarios: Scenario[];
+  activeId: string;
+  currency: Currency;
+  method: CostMethod;
+  zeroRetention: boolean;
+  smart: boolean;
+  consent: boolean;
+  groups: MatchGroup[];
 };
 
-function Index() {
-  const [employees, setEmployees] = useState<Employee[]>(seedEmployees);
-  const [hydrated, setHydrated] = useState(false);
-  const [form, setForm] = useState(emptyForm);
+const emptyScenario = (id: string, name: string): Scenario => ({
+  id,
+  name,
+  employees: [],
+  keepers: {},
+  roleStatus: {},
+});
 
+const initialState = (): AppState => ({
+  scenarios: [emptyScenario("base", "Base case")],
+  activeId: "base",
+  currency: "USD",
+  method: "split",
+  zeroRetention: true,
+  smart: false,
+  consent: false,
+  groups: [],
+});
+
+const sampleEmployees = (): Employee[] =>
+  seedEmployees.map((e) => ({ ...e, id: crypto.randomUUID(), responsibilities: [...e.responsibilities] }));
+
+function Index() {
+  const search = Route.useSearch();
+  const navigate = Route.useNavigate();
+  const step: StepId = STEPS.find((s) => s.id === search.step)?.id ?? "data";
+  const goTo = (id: StepId) =>
+    void navigate({ to: ".", search: { step: id }, replace: true, resetScroll: false });
+
+  const [state, setState] = useState<AppState>(initialState);
+  const [hydrated, setHydrated] = useState(false);
+
+  // Saved data exists only if the visitor turned zero-retention mode off earlier.
   useEffect(() => {
-    setEmployees(loadEmployees());
+    const saved = loadSaved();
+    if (saved) {
+      setState((prev) => ({ ...prev, ...saved.state, zeroRetention: false }));
+      if (saved.migrated) {
+        toast.info(
+          "We found data saved in this browser from an earlier visit, so saving is on. Turn on zero-retention mode to remove it.",
+        );
+      }
+    }
     setHydrated(true);
   }, []);
 
+  const { scenarios, activeId, currency, method, zeroRetention } = state;
   useEffect(() => {
-    if (hydrated) saveEmployees(employees);
-  }, [employees, hydrated]);
+    if (!hydrated) return;
+    if (zeroRetention) eraseStorage();
+    else saveState({ scenarios, activeId, currency, method });
+  }, [hydrated, zeroRetention, scenarios, activeId, currency, method]);
 
-  const overlaps = useMemo(() => findOverlaps(employees), [employees]);
+  // Tell error reporting which strings must never leave the browser.
+  useEffect(() => {
+    setSensitiveTerms(
+      scenarios.flatMap((s) =>
+        s.employees.flatMap((e) => [e.name, e.title, e.department, ...e.responsibilities]),
+      ),
+    );
+  }, [scenarios]);
 
-  const totals = useMemo(() => {
-    const payroll = employees.reduce((sum, e) => sum + e.salary, 0);
-    const redundant = overlaps.reduce((sum, o) => sum + o.redundantCost, 0);
-    const duplicatedPeople = new Set(
-      overlaps.flatMap((o) => o.employees.map((e) => e.id)),
-    ).size;
-    const responsibilityCount = new Set(
-      employees.flatMap((e) => e.responsibilities.map(normalize)),
-    ).size;
-    return { payroll, redundant, duplicatedPeople, responsibilityCount };
-  }, [employees, overlaps]);
+  const active = scenarios.find((s) => s.id === activeId) ?? scenarios[0] ?? emptyScenario("base", "Base case");
+  const alias = useMemo(
+    () => (state.smart ? buildAliasMap(state.groups) : new Map<string, string>()),
+    [state.smart, state.groups],
+  );
+  const sim = useMemo(() => simulate(active, method, alias), [active, method, alias]);
+  const comparison = useMemo(() => compareScenarios(scenarios, method, alias), [scenarios, method, alias]);
+  const phrases = useMemo(() => uniquePhrases(scenarios), [scenarios]);
+  const duplicatedKeys = useMemo(() => new Set(sim.overlaps.map((o) => o.key)), [sim]);
+  const isDuplicated = (responsibility: string) =>
+    duplicatedKeys.has(normalize(alias.get(normalize(responsibility)) ?? responsibility));
 
-  const addEmployee = () => {
-    const responsibilities = parseResponsibilities(form.responsibilities);
-    if (!form.name.trim() || responsibilities.length === 0) {
-      toast.error("Add a name and at least one responsibility.");
-      return;
+  const updateActive = (change: (scenario: Scenario) => Scenario) =>
+    setState((prev) => ({
+      ...prev,
+      scenarios: prev.scenarios.map((s) => (s.id === active.id ? change(s) : s)),
+    }));
+
+  const addScenario = (scenario: Scenario) =>
+    setState((prev) => ({ ...prev, scenarios: [...prev.scenarios, scenario], activeId: scenario.id }));
+
+  const loadSample = () => {
+    if (active.employees.length === 0) {
+      updateActive((s) => ({ ...s, employees: sampleEmployees(), keepers: {}, roleStatus: {} }));
+      toast.success("Sample scenario loaded.");
+    } else {
+      addScenario({ ...emptyScenario(crypto.randomUUID(), "Sample scenario"), employees: sampleEmployees() });
+      toast.success('Sample loaded as a new scenario, "Sample scenario". Your data is untouched.');
     }
-    const employee: Employee = {
-      id: crypto.randomUUID(),
-      name: form.name.trim(),
-      title: form.title.trim() || "Unspecified role",
-      department: form.department.trim() || "Unassigned",
-      org: form.org,
-      salary: Math.max(0, Number(form.salary.replace(/[^0-9.]/g, "")) || 0),
-      responsibilities,
-    };
-    setEmployees((prev) => [employee, ...prev]);
-    setForm({ ...emptyForm, org: form.org });
-    toast.success(`${employee.name} added to the ${ORG_LABEL[employee.org]} org.`);
   };
 
-  const duplicatedKeys = useMemo(
-    () => new Set(overlaps.map((o) => normalize(o.responsibility))),
-    [overlaps],
-  );
+  const importEmployees = (list: Employee[], replace: boolean) => {
+    updateActive((s) =>
+      replace
+        ? { ...s, employees: list, keepers: {}, roleStatus: {} }
+        : { ...s, employees: [...s.employees, ...list] },
+    );
+    toast.success(`Imported ${list.length} ${list.length === 1 ? "employee" : "employees"}.`);
+    const flagged = list.filter((e) => e.flags && e.flags.length > 0).length;
+    if (flagged > 0) {
+      toast.warning(`${flagged} ${flagged === 1 ? "row needs" : "rows need"} a check. Look for the flags in the roster.`);
+    }
+  };
+
+  const removeEmployee = (id: string) =>
+    updateActive((s) => {
+      const roleStatus = { ...s.roleStatus };
+      delete roleStatus[id];
+      const keepers = Object.fromEntries(Object.entries(s.keepers).filter(([, keeper]) => keeper !== id));
+      return { ...s, employees: s.employees.filter((e) => e.id !== id), roleStatus, keepers };
+    });
+
+  const setKeeper = (key: string, employeeId: string | null) =>
+    updateActive((s) => {
+      const keepers = { ...s.keepers };
+      if (employeeId) keepers[key] = employeeId;
+      else delete keepers[key];
+      return { ...s, keepers };
+    });
+
+  const setStatus = (employeeId: string, status: RoleStatus | null) =>
+    updateActive((s) => {
+      const roleStatus = { ...s.roleStatus };
+      if (status) roleStatus[employeeId] = status;
+      else delete roleStatus[employeeId];
+      return { ...s, roleStatus };
+    });
+
+  const setGroups = (found: string[][]) =>
+    setState((prev) => {
+      const earlier = new Map(prev.groups.map((g) => [groupKey(g.phrases), g.status]));
+      return {
+        ...prev,
+        groups: found.map((groupPhrases) => {
+          const key = groupKey(groupPhrases);
+          return { id: key, phrases: groupPhrases, status: earlier.get(key) ?? "pending" };
+        }),
+      };
+    });
+
+  const eraseAll = () => {
+    eraseStorage();
+    setSensitiveTerms([]);
+    setState(initialState());
+    goTo("data");
+    toast.success("All data erased from this browser.");
+  };
+
+  const money = (value: number) => formatMoney(value, currency);
+  const stepIndex = STEPS.findIndex((s) => s.id === step);
+  const next = STEPS[stepIndex + 1];
 
   return (
     <div className="min-h-screen bg-background">
       <Toaster position="top-right" />
 
       <header className="brief-gradient text-surface-foreground">
-        <div className="mx-auto max-w-6xl px-6 py-14">
+        <div className="mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-14">
           <p className="text-xs font-semibold uppercase tracking-[0.28em] text-surface-foreground/70">
             M&amp;A Integration Toolkit
           </p>
-          <h1 className="mt-4 max-w-2xl text-4xl font-semibold leading-tight sm:text-5xl">
+          <h1 className="mt-4 max-w-2xl text-3xl font-semibold leading-tight sm:text-5xl">
             Merger role overlap tracker
           </h1>
           <p className="mt-4 max-w-2xl text-base text-surface-foreground/80">
-            {description}
+            Find duplicated roles and payroll overlap between two merging organizations, privately in
+            your browser. Your HR data is never uploaded.
           </p>
 
           <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <StatCard
               icon={<Users className="size-4" />}
               label="Headcount"
-              value={String(employees.length)}
-              hint={`${employees.filter((e) => e.org === "acquirer").length} acquirer · ${employees.filter((e) => e.org === "target").length} target`}
+              value={String(sim.remainingHeadcount)}
+              hint={`${active.employees.filter((e) => e.org === "acquirer").length} acquirer · ${active.employees.filter((e) => e.org === "target").length} target${sim.removedCount > 0 ? ` · ${sim.removedCount} removed` : ""}`}
             />
             <StatCard
               icon={<Wallet className="size-4" />}
               label="Combined payroll"
-              value={formatCurrency(totals.payroll)}
+              value={money(sim.remainingPayroll)}
               hint="Annual base salaries"
             />
             <StatCard
               icon={<Layers className="size-4" />}
               label="Duplicated duties"
-              value={String(overlaps.length)}
-              hint={`of ${totals.responsibilityCount} tracked responsibilities`}
+              value={String(sim.openOverlaps)}
+              hint={`of ${sim.responsibilityCount} tracked responsibilities`}
             />
             <StatCard
               icon={<AlertTriangle className="size-4" />}
               label="Redundant spend"
-              value={formatCurrency(totals.redundant)}
-              hint={`${totals.duplicatedPeople} people affected`}
+              value={money(sim.redundant)}
+              hint={`${sim.duplicatedPeople} people affected`}
               highlight
             />
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl space-y-10 px-6 py-12">
-        <section className="panel p-6">
-          <h2 className="text-lg font-semibold">Add an employee</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Separate responsibilities with commas — matching duties across either org are
-            flagged automatically.
-          </p>
+      <main className="mx-auto max-w-6xl space-y-6 px-4 py-8 sm:px-6 sm:py-10">
+        <PrivacyBar
+          zeroRetention={zeroRetention}
+          onToggle={(value) => {
+            setState((prev) => ({ ...prev, zeroRetention: value }));
+            toast.info(
+              value
+                ? "Zero-retention mode on. Saved data was removed from this browser."
+                : "Saving in this browser only. Nothing is uploaded.",
+            );
+          }}
+          onErase={eraseAll}
+        />
 
-          <div className="mt-6 grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-            <Field label="Full name">
-              <Input
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-                placeholder="Jordan Blake"
-              />
-            </Field>
-            <Field label="Job title">
-              <Input
-                value={form.title}
-                onChange={(e) => setForm({ ...form, title: e.target.value })}
-                placeholder="Director of Operations"
-              />
-            </Field>
-            <Field label="Department">
-              <Input
-                value={form.department}
-                onChange={(e) => setForm({ ...form, department: e.target.value })}
-                placeholder="Operations"
-              />
-            </Field>
-            <Field label="Organization">
-              <Select
-                value={form.org}
-                onValueChange={(value) => setForm({ ...form, org: value as Org })}
+        <ScenarioBar
+          scenarios={scenarios}
+          activeId={active.id}
+          currency={currency}
+          onSelect={(id) => setState((prev) => ({ ...prev, activeId: id }))}
+          onCreate={(name) => addScenario(emptyScenario(crypto.randomUUID(), name))}
+          onRename={(name) => updateActive((s) => ({ ...s, name }))}
+          onDuplicate={(name) =>
+            addScenario({
+              id: crypto.randomUUID(),
+              name,
+              employees: active.employees.map((e) => ({ ...e, responsibilities: [...e.responsibilities] })),
+              keepers: { ...active.keepers },
+              roleStatus: { ...active.roleStatus },
+            })
+          }
+          onDelete={() =>
+            setState((prev) => {
+              if (prev.scenarios.length < 2) return prev;
+              const remaining = prev.scenarios.filter((s) => s.id !== active.id);
+              return { ...prev, scenarios: remaining, activeId: remaining[0]?.id ?? "base" };
+            })
+          }
+          onCurrency={(value) => setState((prev) => ({ ...prev, currency: value }))}
+        />
+
+        <nav aria-label="Steps" className="grid grid-cols-3 gap-2">
+          {STEPS.map((item, index) => {
+            const current = item.id === step;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => goTo(item.id)}
+                aria-current={current ? "step" : undefined}
+                className={`flex flex-col items-center gap-1.5 rounded-lg border px-2 py-3 text-center text-xs font-semibold transition-colors sm:flex-row sm:justify-center sm:gap-3 sm:text-sm ${
+                  current
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "bg-card text-muted-foreground hover:text-foreground"
+                }`}
               >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="acquirer">Acquirer</SelectItem>
-                  <SelectItem value="target">Target</SelectItem>
-                </SelectContent>
-              </Select>
-            </Field>
-            <Field label="Annual salary (USD)">
-              <Input
-                inputMode="numeric"
-                value={form.salary}
-                onChange={(e) => setForm({ ...form, salary: e.target.value })}
-                placeholder="165000"
-              />
-            </Field>
-            <Field label="Responsibilities">
-              <Textarea
-                rows={2}
-                value={form.responsibilities}
-                onChange={(e) => setForm({ ...form, responsibilities: e.target.value })}
-                placeholder="Vendor management, Logistics planning"
-              />
-            </Field>
-          </div>
+                <span
+                  className={`flex size-6 shrink-0 items-center justify-center rounded-full text-xs ${
+                    current ? "bg-primary-foreground text-primary" : "bg-muted"
+                  }`}
+                >
+                  {index + 1}
+                </span>
+                {item.label}
+              </button>
+            );
+          })}
+        </nav>
 
-          <div className="mt-6 flex flex-wrap gap-3">
-            <Button onClick={addEmployee}>
-              <Plus className="size-4" /> Add employee
+        {step === "data" && (
+          <DataStep
+            employees={active.employees}
+            currency={currency}
+            isDuplicated={isDuplicated}
+            onImport={importEmployees}
+            onAdd={(employee) => updateActive((s) => ({ ...s, employees: [employee, ...s.employees] }))}
+            onRemove={removeEmployee}
+            onLoadSample={loadSample}
+          />
+        )}
+
+        {step === "overlaps" && (
+          <OverlapsStep
+            scenario={active}
+            sim={sim}
+            currency={currency}
+            method={method}
+            onKeeper={setKeeper}
+            onStatus={setStatus}
+            onReset={() => updateActive((s) => ({ ...s, keepers: {}, roleStatus: {} }))}
+          >
+            <SmartMatching
+              enabled={state.smart}
+              consent={state.consent}
+              groups={state.groups}
+              phrases={phrases}
+              onEnable={(value) => setState((prev) => ({ ...prev, smart: value }))}
+              onConsent={() => setState((prev) => ({ ...prev, consent: true }))}
+              onGroups={setGroups}
+              onDecision={(id, status) =>
+                setState((prev) => ({
+                  ...prev,
+                  groups: prev.groups.map((g) => (g.id === id ? { ...g, status } : g)),
+                }))
+              }
+            />
+          </OverlapsStep>
+        )}
+
+        {step === "simulate" && (
+          <SimulateStep
+            scenarioName={active.name}
+            sim={sim}
+            comparison={comparison}
+            currency={currency}
+            method={method}
+            onMethod={(value) => setState((prev) => ({ ...prev, method: value }))}
+          />
+        )}
+
+        {next && active.employees.length > 0 && (
+          <div className="flex justify-end">
+            <Button onClick={() => goTo(next.id)}>
+              Next: {next.label} <ArrowRight className="size-4" />
             </Button>
-            <Button
-              variant="ghost"
-              onClick={() => {
-                setEmployees(seedEmployees);
-                toast.info("Reset to the sample merger dataset.");
-              }}
-            >
-              <RotateCcw className="size-4" /> Load sample data
-            </Button>
           </div>
-        </section>
-
-        <section>
-          <div className="flex items-end justify-between gap-4">
-            <div>
-              <h2 className="text-lg font-semibold">Duplicated responsibilities</h2>
-              <p className="mt-1 text-sm text-muted-foreground">
-                Redundant spend allocates each owner&apos;s salary across their duties and
-                counts every owner beyond the first as avoidable cost.
-              </p>
-            </div>
-          </div>
-
-          {overlaps.length === 0 ? (
-            <div className="panel mt-5 p-8 text-center text-sm text-muted-foreground">
-              No duplicated responsibilities detected yet.
-            </div>
-          ) : (
-            <div className="mt-5 space-y-4">
-              {overlaps.map((overlap) => (
-                <article key={overlap.responsibility} className="panel p-5">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="text-base font-semibold">{overlap.responsibility}</h3>
-                      <Badge variant="secondary">{overlap.employees.length} owners</Badge>
-                      {overlap.crossOrg && (
-                        <Badge className="bg-warning text-warning-foreground hover:bg-warning">
-                          <ArrowLeftRight className="mr-1 size-3" /> Cross-entity
-                        </Badge>
-                      )}
-                    </div>
-                    <div className="text-right">
-                      <p className="numeric text-lg font-semibold text-destructive">
-                        {formatCurrency(overlap.redundantCost)}
-                      </p>
-                      <p className="text-xs text-muted-foreground">
-                        redundant of {formatCurrency(overlap.totalSalary)} salary exposure
-                      </p>
-                    </div>
-                  </div>
-
-                  <Progress
-                    className="mt-4 h-1.5"
-                    value={
-                      overlap.totalSalary > 0
-                        ? (overlap.redundantCost / overlap.totalSalary) * 100
-                        : 0
-                    }
-                  />
-
-                  <Separator className="my-4" />
-
-                  <ul className="grid gap-3 sm:grid-cols-2">
-                    {overlap.employees.map((person) => (
-                      <li
-                        key={person.id}
-                        className="flex items-start justify-between gap-3 rounded-md bg-muted/60 px-3 py-2"
-                      >
-                        <div>
-                          <p className="text-sm font-medium">{person.name}</p>
-                          <p className="text-xs text-muted-foreground">
-                            {person.title} · {person.department}
-                          </p>
-                        </div>
-                        <div className="text-right">
-                          <p className="numeric text-sm">{formatCurrency(person.salary)}</p>
-                          <p className="text-xs text-muted-foreground">
-                            {ORG_LABEL[person.org]}
-                          </p>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                </article>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <section>
-          <h2 className="text-lg font-semibold">Combined roster</h2>
-          <div className="panel mt-5 overflow-x-auto">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Employee</TableHead>
-                  <TableHead>Org</TableHead>
-                  <TableHead>Department</TableHead>
-                  <TableHead>Responsibilities</TableHead>
-                  <TableHead className="text-right">Salary</TableHead>
-                  <TableHead className="w-10" />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {employees.map((person) => (
-                  <TableRow key={person.id}>
-                    <TableCell>
-                      <p className="font-medium">{person.name}</p>
-                      <p className="text-xs text-muted-foreground">{person.title}</p>
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant={person.org === "acquirer" ? "default" : "outline"}>
-                        <Building2 className="mr-1 size-3" />
-                        {ORG_LABEL[person.org]}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="text-sm text-muted-foreground">
-                      {person.department}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex flex-wrap gap-1.5">
-                        {person.responsibilities.map((responsibility) => {
-                          const duplicated = duplicatedKeys.has(normalize(responsibility));
-                          return (
-                            <span
-                              key={responsibility}
-                              className={
-                                duplicated
-                                  ? "rounded-full bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive"
-                                  : "rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground"
-                              }
-                            >
-                              {responsibility}
-                            </span>
-                          );
-                        })}
-                      </div>
-                    </TableCell>
-                    <TableCell className="numeric text-right text-sm">
-                      {formatCurrency(person.salary)}
-                    </TableCell>
-                    <TableCell>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        aria-label={`Remove ${person.name}`}
-                        onClick={() =>
-                          setEmployees((prev) => prev.filter((e) => e.id !== person.id))
-                        }
-                      >
-                        <Trash2 className="size-4" />
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                ))}
-                {employees.length === 0 && (
-                  <TableRow>
-                    <TableCell colSpan={6} className="py-10 text-center text-sm text-muted-foreground">
-                      Roster is empty — add employees above.
-                    </TableCell>
-                  </TableRow>
-                )}
-              </TableBody>
-            </Table>
-          </div>
-        </section>
+        )}
       </main>
-    </div>
-  );
-}
-
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="space-y-2">
-      <Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-        {label}
-      </Label>
-      {children}
     </div>
   );
 }
@@ -449,7 +426,7 @@ function StatCard({
         {icon}
         {label}
       </div>
-      <p className="numeric mt-3 text-2xl font-semibold">{value}</p>
+      <p className="numeric mt-3 truncate text-2xl font-semibold">{value}</p>
       <p className="mt-1 text-xs text-surface-foreground/65">{hint}</p>
     </div>
   );
