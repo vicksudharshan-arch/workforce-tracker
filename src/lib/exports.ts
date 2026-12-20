@@ -205,12 +205,12 @@ export async function downloadSummaryPdf(input: {
   table(
     "Scenario comparison",
     [
-      { label: "SCENARIO", width: 165 },
+      { label: "SCENARIO", width: 150 },
       { label: "HEADCOUNT", width: 60, align: "right" },
       { label: "PAYROLL", width: 90, align: "right" },
       { label: "OVERLAPS", width: 55, align: "right" },
       { label: "REDUNDANT", width: 70, align: "right" },
-      { label: "SAVINGS VS BASE", width: 75, align: "right" },
+      { label: "SAVINGS VS BASE", width: 90, align: "right" },
     ],
     comparison.map((r) => [
       r.isBase ? `${r.name} (base)` : r.name,

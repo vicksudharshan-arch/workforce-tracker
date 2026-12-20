@@ -8,7 +8,8 @@ export const getRouter = () => {
   const router = createRouter({
     routeTree,
     context: { queryClient },
-    scrollRestoration: true,
+    // Off on purpose: scroll restoration writes to sessionStorage, and zero-retention mode promises no browser storage.
+    scrollRestoration: false,
     defaultPreloadStaleTime: 0,
   });
 

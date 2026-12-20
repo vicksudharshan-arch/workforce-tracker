@@ -110,7 +110,7 @@ export function ScenarioBar({
           </div>
         </div>
 
-        <div className="space-y-2 sm:w-40">
+        <div className="space-y-2 sm:w-56">
           <Label
             htmlFor="currency-select"
             className="text-xs font-semibold uppercase tracking-wider text-muted-foreground"
