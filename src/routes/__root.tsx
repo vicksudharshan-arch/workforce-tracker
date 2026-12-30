@@ -77,9 +77,9 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "Role Overlap Tracker: find duplicated responsibilities in a merger or a department review, privately in your browser" },
+      { title: "Workforce Tracker: find duplicated responsibilities in a merger or a department review, privately in your browser" },
       { name: "description", content: "Find duplicated roles, payroll overlap, single-owner duties and uneven workload across two merging organizations or the teams of one department. Private: your HR data is never uploaded." },
-      { property: "og:title", content: "Role Overlap Tracker: find duplicated responsibilities in a merger or a department review, privately in your browser" },
+      { property: "og:title", content: "Workforce Tracker: find duplicated responsibilities in a merger or a department review, privately in your browser" },
       { property: "og:description", content: "Find duplicated roles, payroll overlap, single-owner duties and uneven workload across two merging organizations or the teams of one department. Private: your HR data is never uploaded." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },

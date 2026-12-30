@@ -35,7 +35,7 @@ import {
 import { eraseStorage, loadSaved, saveState } from "@/lib/storage";
 
 const title =
-  "Role Overlap Tracker: find duplicated responsibilities in a merger or a department review, privately in your browser";
+  "Workforce Tracker: find duplicated responsibilities in a merger or a department review, privately in your browser";
 const description =
   "Find duplicated roles, payroll overlap, single-owner duties and uneven workload across two merging organizations or the teams of one department. Private: your HR data is never uploaded.";
 
@@ -71,17 +71,17 @@ type StepId = (typeof STEPS)[number]["id"];
 const HEADER: Record<AnalysisMode | "none", { eyebrow: string; heading: string; lead: string }> = {
   none: {
     eyebrow: "Role overlap toolkit",
-    heading: "Role overlap tracker",
+    heading: "Workforce Tracker",
     lead: "Find duplicated responsibilities and what they cost, in a merger or inside one department, privately in your browser. Your HR data is never uploaded.",
   },
   merger: {
     eyebrow: "M&A Integration Toolkit",
-    heading: "Merger role overlap tracker",
+    heading: "Workforce Tracker",
     lead: "Find duplicated roles and payroll overlap between two merging organizations, privately in your browser. Your HR data is never uploaded.",
   },
   department: {
     eyebrow: "Department & team review",
-    heading: "Department responsibility overlap review",
+    heading: "Workforce Tracker",
     lead: "Find duplicated effort within and across teams, duties only one person covers, and uneven workload, privately in your browser. Your HR data is never uploaded.",
   },
 };

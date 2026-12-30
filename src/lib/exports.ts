@@ -57,11 +57,11 @@ export function downloadTemplate(
   const name =
     mode === "department"
       ? kind === "blank"
-        ? "department-review-template"
-        : "sample-department-review"
+        ? "workforce-tracker-department-template"
+        : "workforce-tracker-department-sample"
       : kind === "blank"
-        ? "employee-template"
-        : "sample-merger-scenario";
+        ? "workforce-tracker-merger-template"
+        : "workforce-tracker-merger-sample";
   if (format === "csv") {
     downloadCsv(rows, `${name}.csv`);
     return Promise.resolve();
@@ -267,7 +267,7 @@ export async function downloadSummaryPdf(input: {
   doc.setFont("helvetica", "bold");
   doc.setFontSize(18);
   doc.setTextColor(28, 42, 68);
-  doc.text(insights ? "Department responsibility overlap summary" : "Merger role overlap summary", left, 56);
+  doc.text(`Workforce Tracker: ${insights ? "Department / team review" : "Merger / acquisition"} summary`, left, 56);
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
   doc.setTextColor(95, 105, 125);
@@ -414,10 +414,10 @@ export async function downloadSummaryPdf(input: {
   doc.setFontSize(8);
   doc.setTextColor(125, 133, 150);
   doc.text(
-    "Generated in your browser. No employee data was uploaded. Figures are estimates for planning only.",
+    "Workforce Tracker. Generated in your browser. No employee data was uploaded. Figures are estimates for planning only.",
     left,
     815,
   );
 
-  downloadBlob(doc.output("blob"), insights ? "department-overlap-summary.pdf" : "merger-overlap-summary.pdf");
+  downloadBlob(doc.output("blob"), insights ? "workforce-tracker-department-summary.pdf" : "workforce-tracker-merger-summary.pdf");
 }

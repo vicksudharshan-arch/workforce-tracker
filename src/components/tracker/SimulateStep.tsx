@@ -214,7 +214,7 @@ export function SimulateStep({
           <Button
             variant="outline"
             disabled={empty}
-            onClick={() => downloadCsv(overlapRows(sim, insights), "overlaps.csv")}
+            onClick={() => downloadCsv(overlapRows(sim, insights), "workforce-tracker-overlaps.csv")}
           >
             <Download className="size-4" /> Overlaps (CSV)
           </Button>
@@ -222,7 +222,7 @@ export function SimulateStep({
             variant="outline"
             disabled={empty}
             onClick={() =>
-              downloadCsv(comparisonRows(comparison, insights ? "department" : "merger"), "scenario-comparison.csv")
+              downloadCsv(comparisonRows(comparison, insights ? "department" : "merger"), "workforce-tracker-scenario-comparison.csv")
             }
           >
             <Download className="size-4" /> Scenario comparison (CSV)
@@ -232,14 +232,14 @@ export function SimulateStep({
               <Button
                 variant="outline"
                 disabled={empty}
-                onClick={() => downloadCsv(keyPersonRows(insights), "single-owner-responsibilities.csv")}
+                onClick={() => downloadCsv(keyPersonRows(insights), "workforce-tracker-single-owner-responsibilities.csv")}
               >
                 <Download className="size-4" /> Single-owner duties (CSV)
               </Button>
               <Button
                 variant="outline"
                 disabled={empty}
-                onClick={() => downloadCsv(workloadRows(insights), "workload-by-group.csv")}
+                onClick={() => downloadCsv(workloadRows(insights), "workforce-tracker-workload-by-group.csv")}
               >
                 <Download className="size-4" /> Workload by group (CSV)
               </Button>

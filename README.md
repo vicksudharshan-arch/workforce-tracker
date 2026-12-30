@@ -1,10 +1,10 @@
-# Responsibility Nexus: Merger Role Overlap Tracker
+# Workforce Tracker
 
 **A role and compensation tracker built to identify duplicated responsibilities and redundant spend during mergers and acquisitions.**
 
-Responsibility Nexus maps employees, their assigned responsibilities, and their salaries in one view—making it easier for operations and M&A teams to spot overlapping roles and streamline post-merger integration.
+Workforce Tracker maps employees, their assigned responsibilities, and their salaries in one view—making it easier for operations and M&A teams to spot overlapping roles and streamline post-merger integration.
 
-**Live App:** [responsibility-nexus.lovable.app](https://responsibility-nexus.lovable.app)
+**Live App:** [worforcetracker.lovable.app](https://worforcetracker.lovable.app)
 
 ---
 
