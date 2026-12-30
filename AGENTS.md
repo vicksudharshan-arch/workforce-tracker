@@ -16,3 +16,5 @@
 - Never put row data in thrown error messages, console output or error-report context; reports pass through `scrub()` in `src/lib/privacy.ts`. Why: error reporting must not leak HR data.
 - Heavy browser libraries (xlsx, papaparse, jspdf) are loaded with dynamic `import()` inside event handlers. Why: keeps them out of SSR and the initial bundle.
 - Overlap and cost rules live in `src/lib/ma-tracker.ts` (base logic) and `src/lib/simulation.ts` (what-if layer); tests in `src/test/`. Why: UI stays free of business rules.
+- The review type (`mode`) and step live in the URL; decisions per review type are separated by `scenarioForMode()` in `src/lib/simulation.ts`, and department-only rules live in `src/lib/department.ts`. Why: one data set serves both review types without their decisions leaking into each other.
+- Filters whose values come from employee data (team, location, manager names) stay in component state, never in the URL. Why: the address is sent to the server on reload and kept in browser history.
