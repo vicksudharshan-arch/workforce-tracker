@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { ArrowLeftRight, CheckCircle2, RotateCcw, Sparkles } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -21,6 +22,8 @@ import {
   type SimResult,
 } from "@/lib/simulation";
 
+const PAGE = 25;
+
 export function OverlapsStep({
   scenario,
   sim,
@@ -40,6 +43,8 @@ export function OverlapsStep({
   onReset: () => void;
   children?: React.ReactNode;
 }) {
+  // Long lists are shown a page at a time so the page stays fast.
+  const [shown, setShown] = useState(PAGE);
   const hasDecisions =
     Object.keys(scenario.keepers).length > 0 || Object.keys(scenario.roleStatus).length > 0;
 
@@ -74,7 +79,7 @@ export function OverlapsStep({
           </div>
         ) : (
           <div className="mt-5 space-y-4">
-            {sim.overlaps.map((overlap) => (
+            {sim.overlaps.slice(0, shown).map((overlap) => (
               <article key={overlap.key} className="panel p-5" aria-label={overlap.responsibility}>
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                   <div className="min-w-0">
@@ -190,6 +195,20 @@ export function OverlapsStep({
                 </ul>
               </article>
             ))}
+            {sim.overlaps.length > PAGE && (
+              <div className="flex flex-col items-start gap-3 sm:flex-row sm:items-center">
+                <p className="text-sm text-muted-foreground">
+                  Showing {Math.min(shown, sim.overlaps.length).toLocaleString("en-US")} of{" "}
+                  {sim.overlaps.length.toLocaleString("en-US")} duplicated responsibilities, largest
+                  cost first. Totals and exports include all of them.
+                </p>
+                {shown < sim.overlaps.length && (
+                  <Button variant="outline" size="sm" onClick={() => setShown((n) => n + PAGE)}>
+                    Show {PAGE} more
+                  </Button>
+                )}
+              </div>
+            )}
           </div>
         )}
       </section>

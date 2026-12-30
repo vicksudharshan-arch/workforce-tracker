@@ -34,6 +34,8 @@ import { formatMoney, type Currency } from "@/lib/simulation";
 
 import { ImportPanel } from "./ImportPanel";
 
+const PAGE = 100;
+
 const emptyForm = {
   name: "",
   title: "",
@@ -89,6 +91,8 @@ export function DataStep({
   const [showImport, setShowImport] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState(emptyForm);
+  // Long rosters are shown a page at a time so the page stays fast.
+  const [shown, setShown] = useState(PAGE);
   const empty = employees.length === 0;
 
   const addEmployee = () => {
@@ -250,7 +254,7 @@ export function DataStep({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {employees.map((person) => (
+                {employees.slice(0, shown).map((person) => (
                   <TableRow key={person.id}>
                     <TableCell>
                       <p className="whitespace-nowrap font-medium">{person.name}</p>
@@ -302,6 +306,19 @@ export function DataStep({
               </TableBody>
             </Table>
           </div>
+          {employees.length > PAGE && (
+            <div className="mt-4 flex flex-col items-start gap-3 sm:flex-row sm:items-center">
+              <p className="text-sm text-muted-foreground">
+                Showing {Math.min(shown, employees.length).toLocaleString("en-US")} of{" "}
+                {employees.length.toLocaleString("en-US")} employees. Totals above include everyone.
+              </p>
+              {shown < employees.length && (
+                <Button variant="outline" size="sm" onClick={() => setShown((n) => n + PAGE)}>
+                  Show {PAGE} more
+                </Button>
+              )}
+            </div>
+          )}
         </section>
       )}
     </div>

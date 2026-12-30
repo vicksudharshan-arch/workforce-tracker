@@ -31,6 +31,7 @@ import {
   issueMessages,
   parseFile,
   parseText,
+  usesOrgColumn,
   type Field,
   type Mapping,
   type PresetId,
@@ -65,7 +66,7 @@ export function ImportPanel({
   const nextId = useRef(1);
   const fileInput = useRef<HTMLInputElement>(null);
 
-  const addTables = (items: { name: string; table: DataTable }[]) => {
+  const addTables = (items: { name: string; table: DataTable; orgHint: Org | null }[]) => {
     setDatasets((prev) => [
       ...prev,
       ...items.map((item, index) => ({
@@ -73,7 +74,8 @@ export function ImportPanel({
         name: item.name,
         table: item.table,
         mapping: autoMap(item.table.headers, preset),
-        fileOrg: ((prev.length + index) % 2 === 0 ? "acquirer" : "target") as Org,
+        // A file or sheet named "Target…" or "Acquirer…" picks its side; otherwise they alternate.
+        fileOrg: item.orgHint ?? (((prev.length + index) % 2 === 0 ? "acquirer" : "target") as Org),
       })),
     ]);
   };
@@ -81,10 +83,16 @@ export function ImportPanel({
   const handleFiles = async (files: File[]) => {
     if (files.length === 0) return;
     setBusy(true);
-    const loaded: { name: string; table: DataTable }[] = [];
+    const loaded: { name: string; table: DataTable; orgHint: Org | null }[] = [];
     for (const file of files) {
       try {
-        loaded.push({ name: file.name, table: await parseFile(file) });
+        for (const sheet of await parseFile(file)) {
+          loaded.push({
+            name: sheet.label ? `${file.name} · ${sheet.label}` : file.name,
+            table: sheet.table,
+            orgHint: sheet.orgHint,
+          });
+        }
       } catch (error) {
         toast.error(`${file.name}: ${friendly(error)}`);
       }
@@ -95,8 +103,8 @@ export function ImportPanel({
 
   const handlePaste = async () => {
     try {
-      const table = await parseText(pasted);
-      addTables([{ name: "Pasted data", table }]);
+      const table = await parseText(pasted, pasted.includes("\t") ? { delimiter: "\t" } : {});
+      addTables([{ name: "Pasted data", table, orgHint: null }]);
       setPasted("");
     } catch (error) {
       toast.error(friendly(error));
@@ -195,7 +203,7 @@ export function ImportPanel({
           <Upload className="size-6 text-muted-foreground" />
           <p className="mt-3 text-sm font-medium">Drag and drop files here</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            CSV, XLSX, XLS or JSON. Add two files to mark one as Acquirer and one as Target.
+            CSV, TSV, TXT, XLSX, XLS or JSON. Add two files (or a workbook with one sheet per company) to mark one as Acquirer and one as Target.
           </p>
           <input
             ref={fileInput}
@@ -318,7 +326,7 @@ function DatasetCard({
       }).employees,
     [table, mapping, fileOrg, anonymize, startIndex],
   );
-  const orgFromColumn = mapping.org >= 0;
+  const orgFromColumn = usesOrgColumn(table, mapping);
 
   return (
     <div className="mt-6 rounded-lg border p-4" role="group" aria-label={`Data from ${dataset.name}`}>
@@ -377,6 +385,11 @@ function DatasetCard({
           </Select>
           {orgFromColumn && (
             <p className="text-xs text-muted-foreground">Using the Organization column instead.</p>
+          )}
+          {!orgFromColumn && mapping.org >= 0 && (
+            <p className="text-xs text-muted-foreground">
+              The Organization column has the same value on every row, so choose the side here.
+            </p>
           )}
         </div>
       </div>

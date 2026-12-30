@@ -114,10 +114,44 @@ export async function downloadSummaryPdf(input: {
   const right = 555;
   const bottom = 790;
   const money = (value: number) => `${currency} ${Math.round(value).toLocaleString("en-US")}`;
+  // The PDF's built-in font only covers Western European letters. Other scripts
+  // (Polish, Greek, Cyrillic, Chinese…) are drawn with the browser's own fonts.
+  const LATIN = /^[\x20-\x7e\xa0-\xff]*$/;
+  const measure = document.createElement("canvas").getContext("2d");
+  const cssFont = (px: number) => {
+    const style = doc.getFont().fontStyle;
+    return `${style.includes("italic") ? "italic " : ""}${style.includes("bold") ? "bold " : ""}${px}px Helvetica, Arial, sans-serif`;
+  };
+  const widthOf = (text: string) => {
+    if (LATIN.test(text) || !measure) return doc.getTextWidth(text);
+    measure.font = cssFont(doc.getFontSize());
+    return measure.measureText(text).width;
+  };
+  const put = (text: string, x: number, y: number, align?: "right") => {
+    const canvas = LATIN.test(text) ? null : document.createElement("canvas");
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx) {
+      const plain = text.replace(/[^\x20-\x7e\xa0-\xff]/g, "?");
+      if (align) doc.text(plain, x, y, { align });
+      else doc.text(plain, x, y);
+      return;
+    }
+    const scale = 4;
+    const size = doc.getFontSize();
+    const font = cssFont(size * scale);
+    ctx.font = font;
+    canvas.width = Math.ceil(ctx.measureText(text).width) + 2;
+    canvas.height = Math.ceil(size * scale * 1.5);
+    ctx.font = font;
+    ctx.fillStyle = doc.getTextColor();
+    ctx.fillText(text, 0, size * scale);
+    const width = canvas.width / scale;
+    doc.addImage(canvas, "PNG", align ? x - width : x, y - size, width, canvas.height / scale);
+  };
   const fit = (text: string, width: number) => {
-    if (doc.getTextWidth(text) <= width) return text;
+    if (widthOf(text) <= width) return text;
     let cut = text;
-    while (cut.length > 1 && doc.getTextWidth(`${cut}...`) > width) cut = cut.slice(0, -1);
+    while (cut.length > 1 && widthOf(`${cut}...`) > width) cut = cut.slice(0, -1);
     return `${cut}...`;
   };
 
@@ -128,7 +162,7 @@ export async function downloadSummaryPdf(input: {
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
   doc.setTextColor(95, 105, 125);
-  doc.text(
+  put(
     fit(
       `Scenario: ${input.scenarioName}   |   ${new Date().toLocaleDateString("en-US", { dateStyle: "medium" })}   |   Cost method: ${input.methodLabel}`,
       right - left,
@@ -174,8 +208,8 @@ export async function downloadSummaryPdf(input: {
       else doc.setTextColor(40, 48, 66);
       columns.forEach((column, i) => {
         const text = fit(cells[i] ?? "", column.width - 8);
-        if (column.align === "right") doc.text(text, x + column.width - 4, y, { align: "right" });
-        else doc.text(text, x, y);
+        if (column.align === "right") put(text, x + column.width - 4, y, "right");
+        else put(text, x, y);
         x += column.width;
       });
       doc.setDrawColor(228, 232, 240);
