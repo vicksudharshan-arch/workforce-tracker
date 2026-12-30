@@ -58,7 +58,7 @@ describe("column mapping and import", () => {
 
   it("recognizes common header names", () => {
     const m = autoMap(["Worker", "Position", "Dept", "Base Pay", "Key Tasks", "Company"], "generic");
-    expect(m).toEqual({ name: 0, title: 1, department: 2, salary: 3, responsibilities: 4, org: 5 });
+    expect(m).toMatchObject({ name: 0, title: 1, department: 2, salary: 3, responsibilities: 4, org: 5 });
   });
   it("uses preset header names", () => {
     const m = autoMap(["Employee ID", "Business Title", "Supervisory Organization", "Total Base Pay Annualized", "Legal Name"], "workday");

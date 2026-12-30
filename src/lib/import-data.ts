@@ -1,4 +1,5 @@
 import { normalize, type Employee, type Org } from "./ma-tracker";
+import type { AnalysisMode } from "./simulation";
 
 /**
  * Everything here runs in the browser. Files are read with the File API and
@@ -7,7 +8,17 @@ import { normalize, type Employee, type Org } from "./ma-tracker";
  */
 export class ImportError extends Error {}
 
-export type Field = "name" | "title" | "department" | "org" | "salary" | "responsibilities";
+export type Field =
+  | "name"
+  | "title"
+  | "department"
+  | "org"
+  | "salary"
+  | "responsibilities"
+  | "team"
+  | "subTeam"
+  | "location"
+  | "manager";
 
 export const FIELDS: { key: Field; label: string }[] = [
   { key: "name", label: "Name" },
@@ -17,6 +28,21 @@ export const FIELDS: { key: Field; label: string }[] = [
   { key: "salary", label: "Salary" },
   { key: "responsibilities", label: "Responsibilities" },
 ];
+
+/** A department review has one organization, and adds team structure instead. */
+const DEPARTMENT_FIELDS: { key: Field; label: string }[] = [
+  { key: "name", label: "Name" },
+  { key: "title", label: "Job title" },
+  { key: "department", label: "Department" },
+  { key: "team", label: "Team" },
+  { key: "subTeam", label: "Sub-team" },
+  { key: "location", label: "Location" },
+  { key: "manager", label: "Manager" },
+  { key: "salary", label: "Salary" },
+  { key: "responsibilities", label: "Responsibilities" },
+];
+
+export const fieldsFor = (mode: AnalysisMode) => (mode === "department" ? DEPARTMENT_FIELDS : FIELDS);
 
 /** `notes` are data-free remarks about how the file was read (for example skipped hidden rows). */
 export type Table = { headers: string[]; rows: string[][]; notes?: string[] };
@@ -30,6 +56,21 @@ export const TEMPLATE_HEADERS = [
   "Annual Salary",
   "Responsibilities",
 ];
+
+export const DEPARTMENT_TEMPLATE_HEADERS = [
+  "Name",
+  "Job Title",
+  "Department",
+  "Team",
+  "Sub-team",
+  "Location",
+  "Manager",
+  "Annual Salary",
+  "Responsibilities",
+];
+
+export const templateHeaders = (mode: AnalysisMode) =>
+  mode === "department" ? DEPARTMENT_TEMPLATE_HEADERS : TEMPLATE_HEADERS;
 
 export type PresetId =
   | "generic"
@@ -178,6 +219,10 @@ const GENERIC: Record<Field, string[]> = {
     "Scope of Work",
     "Description",
   ],
+  team: ["Team", "Team Name", "Work Team", "Crew"],
+  subTeam: ["Sub-team", "Subteam", "Sub Team", "Sub-department", "Subdepartment", "Squad", "Pod", "Section", "Work Group"],
+  location: ["Location", "Work Location", "Office", "Office Location", "Site", "Base Location", "City", "Country"],
+  manager: ["Manager", "Manager Name", "Line Manager", "Reports To", "Reporting Manager", "Direct Manager", "Supervisor"],
 };
 
 const headerKey = (value: string) =>
@@ -188,10 +233,16 @@ const headerKey = (value: string) =>
 
 const EXACT_ORDER: Field[] = ["name", "title", "department", "org", "salary", "responsibilities"];
 const LOOSE_ORDER: Field[] = ["responsibilities", "salary", "department", "title", "org", "name"];
+const DEPARTMENT_EXACT_ORDER: Field[] = ["name", "title", "department", "team", "subTeam", "location", "manager", "salary", "responsibilities"];
+const DEPARTMENT_LOOSE_ORDER: Field[] = ["responsibilities", "salary", "subTeam", "team", "department", "manager", "location", "title", "name"];
 const LOOSE_BLOCK: Partial<Record<Field, RegExp>> = {
   name: /manager|supervisor|reportsto|email|number|id$|code|date|type|status|department|company|team|file|first|last|middle|entity|site|location/,
   salary: /currency|frequency|type|date|effective|schedule|period|unit|basis|per$/,
   title: /manager|supervisor|reportsto/,
+  team: /sub|lead|manager|size|count/,
+  subTeam: /lead|manager|size|count/,
+  location: /ethnic|capac|website|email|date|officer|code$|id$/,
+  manager: /email|id$|number|level|date/,
 };
 
 const FIRST_NAME_KEYS = ["firstname", "givenname", "legalfirstname", "preferredfirstname", "forename", "first", "namefirst"];
@@ -215,12 +266,19 @@ const KNOWN_HEADERS = new Set<string>(
     "Pay Type",
     "Employment Type",
     "Status",
+    "Sub-team",
+    "Subteam",
+    "Team Name",
+    "Office",
+    "Work Location",
+    "Line Manager",
+    "Reports To",
   ]
     .map(headerKey)
     .concat(FIRST_NAME_KEYS, LAST_NAME_KEYS),
 );
 
-export function autoMap(headers: string[], presetId: PresetId): Mapping {
+export function autoMap(headers: string[], presetId: PresetId, mode: AnalysisMode = "merger"): Mapping {
   const preset = PRESETS.find((p) => p.id === presetId);
   const keys = headers.map(headerKey);
   const mapping: Mapping = {
@@ -230,12 +288,17 @@ export function autoMap(headers: string[], presetId: PresetId): Mapping {
     org: -1,
     salary: -1,
     responsibilities: -1,
+    team: -1,
+    subTeam: -1,
+    location: -1,
+    manager: -1,
   };
+  const department = mode === "department";
   const used = new Set<number>();
   const candidates = (field: Field) =>
     [...(preset?.headers[field] ?? []), ...GENERIC[field]].map(headerKey);
 
-  for (const field of EXACT_ORDER) {
+  for (const field of department ? DEPARTMENT_EXACT_ORDER : EXACT_ORDER) {
     for (const candidate of candidates(field)) {
       const index = keys.findIndex((key, i) => key === candidate && !used.has(i));
       if (index >= 0) {
@@ -245,9 +308,10 @@ export function autoMap(headers: string[], presetId: PresetId): Mapping {
       }
     }
   }
-  for (const field of LOOSE_ORDER) {
+  for (const field of department ? DEPARTMENT_LOOSE_ORDER : LOOSE_ORDER) {
     if (mapping[field] >= 0) continue;
-    const block = LOOSE_BLOCK[field];
+    // With a Sub-department column in a department review, "Department" must not grab it.
+    const block = department && field === "department" ? /sub/ : LOOSE_BLOCK[field];
     for (const candidate of candidates(field)) {
       if (candidate.length < 4) continue;
       const index = keys.findIndex(
@@ -679,6 +743,8 @@ export type ImportIssues = {
   /** Currency codes found in salaries, when there is more than one. */
   currencies: string[];
   departmentsCombined: number;
+  /** Team, sub-team and location names combined the same way. */
+  labelsCombined: number;
   notes: string[];
   orgNote: string | null;
 };
@@ -721,8 +787,9 @@ const collapse = (value: string) => value.trim().replace(/\s+/g, " ");
 
 export function buildAll(
   sources: ImportSource[],
-  options: { anonymize: boolean; startIndex: number; makeId?: () => string },
+  options: { anonymize: boolean; startIndex: number; makeId?: () => string; mode?: AnalysisMode },
 ): { employees: Employee[]; issues: ImportIssues } {
+  const departmentMode = options.mode === "department";
   const makeId = options.makeId ?? (() => crypto.randomUUID());
   const issues: ImportIssues = {
     missingSalary: 0,
@@ -733,6 +800,7 @@ export function buildAll(
     noResponsibilities: 0,
     currencies: [],
     departmentsCombined: 0,
+    labelsCombined: 0,
     notes: [],
     orgNote: null,
   };
@@ -759,25 +827,38 @@ export function buildAll(
   };
 
   // "finance", "FINANCE" and "Finance" are one department: use the most common spelling.
-  const departmentVariants = new Map<string, Map<string, number>>();
-  for (const { table, mapping } of sources) {
-    if (mapping.department < 0) continue;
-    for (const row of table.rows) {
-      const label = collapse(row[mapping.department] ?? "");
-      if (!label) continue;
-      const variants = departmentVariants.get(label.toLowerCase()) ?? new Map<string, number>();
-      variants.set(label, (variants.get(label) ?? 0) + 1);
-      departmentVariants.set(label.toLowerCase(), variants);
+  const LABEL_FIELDS = ["department", "team", "subTeam", "location"] as const;
+  const labels = new Map<string, Map<string, string>>();
+  for (const field of LABEL_FIELDS) {
+    const variantsByKey = new Map<string, Map<string, number>>();
+    for (const { table, mapping } of sources) {
+      const column = mapping[field];
+      if (column < 0) continue;
+      for (const row of table.rows) {
+        const label = collapse(row[column] ?? "");
+        if (!label) continue;
+        const variants = variantsByKey.get(label.toLowerCase()) ?? new Map<string, number>();
+        variants.set(label, (variants.get(label) ?? 0) + 1);
+        variantsByKey.set(label.toLowerCase(), variants);
+      }
     }
+    const chosen = new Map<string, string>();
+    for (const [key, variants] of variantsByKey) {
+      const ranked = Array.from(variants.entries()).sort(
+        (a, b) => b[1] - a[1] || Number(a[0] === key) - Number(b[0] === key),
+      );
+      chosen.set(key, ranked[0]?.[0] ?? key);
+      if (variants.size > 1) {
+        if (field === "department") issues.departmentsCombined++;
+        else issues.labelsCombined++;
+      }
+    }
+    labels.set(field, chosen);
   }
-  const departmentLabel = new Map<string, string>();
-  for (const [key, variants] of departmentVariants) {
-    const ranked = Array.from(variants.entries()).sort(
-      (a, b) => b[1] - a[1] || Number(a[0] === key) - Number(b[0] === key),
-    );
-    departmentLabel.set(key, ranked[0]?.[0] ?? key);
-    if (variants.size > 1) issues.departmentsCombined++;
-  }
+  const labelOf = (field: (typeof LABEL_FIELDS)[number], raw: string) => {
+    const clean = collapse(raw);
+    return labels.get(field)?.get(clean.toLowerCase()) ?? clean;
+  };
 
   for (const source of sources) {
     const { mapping, table } = source;
@@ -794,18 +875,22 @@ export function buildAll(
       : /monthly|permonth/.test(salaryHeader)
         ? "month"
         : null;
-    const orgColumn = usesOrgColumn(table, mapping);
+    const orgColumn = !departmentMode && usesOrgColumn(table, mapping);
 
     for (const row of table.rows) {
       const get = (field: Field) => (mapping[field] >= 0 ? (row[mapping[field]] ?? "").trim() : "");
       const at = (index: number) => (index >= 0 ? (row[index] ?? "").trim() : "");
       const title = get("title");
-      const rawDepartment = collapse(get("department"));
-      const department = departmentLabel.get(rawDepartment.toLowerCase()) ?? rawDepartment;
+      const department = labelOf("department", get("department"));
+      const team = departmentMode ? labelOf("team", get("team")) : "";
+      const subTeam = departmentMode ? labelOf("subTeam", get("subTeam")) : "";
+      const location = departmentMode ? labelOf("location", get("location")) : "";
+      const manager = departmentMode ? collapse(get("manager")) : "";
       const rawName = collapse(get("name"));
       const responsibilities = splitResponsibilities(get("responsibilities"));
       const pay = parsePay(get("salary"));
-      const org = orgColumn ? orgFrom(get("org"), source.fileOrg) : source.fileOrg;
+      // A department review has one organization, so every row sits on the same side.
+      const org: Org = departmentMode ? "acquirer" : orgColumn ? orgFrom(get("org"), source.fileOrg) : source.fileOrg;
       const period: PayPeriod | null =
         pay.period ?? (/hour/i.test(at(periodCol)) ? "hour" : null) ?? headerPeriod;
       const currency = pay.status === "missing" ? null : (pay.currency ?? currencyOf(at(currencyCol)));
@@ -851,7 +936,7 @@ export function buildAll(
 
       let name: string;
       if (options.anonymize) {
-        const prefix = roleId(department || title);
+        const prefix = roleId(team || department || title);
         const count = (roleCounters.get(prefix) ?? 0) + 1;
         roleCounters.set(prefix, count);
         name = `${prefix}-${String(count).padStart(2, "0")}`;
@@ -871,6 +956,10 @@ export function buildAll(
         org,
         salary,
         responsibilities,
+        ...(team ? { team } : {}),
+        ...(subTeam ? { subTeam } : {}),
+        ...(location ? { location } : {}),
+        ...(manager ? { manager } : {}),
         ...(flags.length > 0 ? { flags } : {}),
       });
     }
@@ -940,17 +1029,34 @@ export function issueMessages(issues: ImportIssues): string[] {
       `${issues.departmentsCombined} department ${issues.departmentsCombined === 1 ? "name was" : "names were"} written with different capital letters or spacing. Each was combined into one department.`,
     );
   }
+  if (issues.labelsCombined > 0) {
+    messages.push(
+      `${issues.labelsCombined} team, sub-team or location ${issues.labelsCombined === 1 ? "name was" : "names were"} written with different capital letters or spacing. Each was combined into one.`,
+    );
+  }
   messages.push(...issues.notes);
   if (issues.orgNote) messages.push(issues.orgNote);
   return messages;
 }
 
-export const employeesToRows = (employees: Employee[]): string[][] =>
-  employees.map((e) => [
+export const employeesToRows = (employees: Employee[], mode: AnalysisMode = "merger"): string[][] =>
+  mode === "department"
+    ? employees.map((e) => [
+        e.name,
+        e.title,
+        e.department,
+        e.team ?? "",
+        e.subTeam ?? "",
+        e.location ?? "",
+        e.manager ?? "",
+        String(e.salary),
+        e.responsibilities.join("; "),
+      ])
+    : employees.map((e) => [
     e.name,
     e.title,
     e.department,
     e.org === "acquirer" ? "Acquirer" : "Target",
-    String(e.salary),
-    e.responsibilities.join("; "),
-  ]);
+        String(e.salary),
+        e.responsibilities.join("; "),
+      ]);

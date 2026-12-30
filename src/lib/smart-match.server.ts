@@ -16,7 +16,7 @@ export async function groupPhrases(phrases: string[]): Promise<SmartMatchResult>
       model: "openai/gpt-6-astra",
       reasoning: { effort: "low" },
       instructions:
-        "You help HR teams planning a merger find duplicated job responsibilities. " +
+        "You help HR teams find duplicated job responsibilities across teams or merging companies. " +
         "You receive a numbered list of responsibility phrases. Group the numbers of phrases that describe the same underlying duty even when worded differently " +
         '(for example "Financial reporting" and "Prepares monthly financial statements"). ' +
         "Be conservative: only group phrases a careful HR analyst would call the same responsibility; related but distinct duties stay apart. " +

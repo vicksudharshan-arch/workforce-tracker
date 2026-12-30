@@ -8,6 +8,11 @@ export type Employee = {
   org: Org;
   salary: number;
   responsibilities: string[];
+  /** Optional structure used by department / team reviews. */
+  team?: string;
+  subTeam?: string;
+  location?: string;
+  manager?: string;
   /** Data-quality notes raised on import (e.g. missing salary). */
   flags?: string[];
 };

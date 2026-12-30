@@ -1,9 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, ArrowRight, Layers, Users, Wallet } from "lucide-react";
+import { AlertTriangle, ArrowRight, Layers, ShieldAlert, Users, Wallet } from "lucide-react";
 import { toast } from "sonner";
 
 import { DataStep } from "@/components/tracker/DataStep";
+import type { DepartmentView } from "@/components/tracker/DepartmentInsights";
+import { ModeChooser, ModeSwitch } from "@/components/tracker/ModePicker";
 import { OverlapsStep } from "@/components/tracker/OverlapsStep";
 import { PrivacyBar } from "@/components/tracker/PrivacyBar";
 import { ScenarioBar } from "@/components/tracker/ScenarioBar";
@@ -11,6 +13,7 @@ import { SimulateStep } from "@/components/tracker/SimulateStep";
 import { SmartMatching } from "@/components/tracker/SmartMatching";
 import { Button } from "@/components/ui/button";
 import { Toaster } from "@/components/ui/sonner";
+import { GROUP_LABEL, departmentInsights, departmentSeed } from "@/lib/department";
 import { normalize, seedEmployees, type Employee } from "@/lib/ma-tracker";
 import { setSensitiveTerms } from "@/lib/privacy";
 import {
@@ -18,8 +21,11 @@ import {
   compareScenarios,
   formatMoney,
   groupKey,
+  isMode,
+  scenarioForMode,
   simulate,
   uniquePhrases,
+  type AnalysisMode,
   type CostMethod,
   type Currency,
   type MatchGroup,
@@ -29,14 +35,18 @@ import {
 import { eraseStorage, loadSaved, saveState } from "@/lib/storage";
 
 const title =
-  "Merger Role Overlap Tracker: find duplicated roles and payroll overlap, privately in your browser";
+  "Role Overlap Tracker: find duplicated responsibilities in a merger or a department review, privately in your browser";
 const description =
-  "Find duplicated roles and payroll overlap between two merging organizations, privately in your browser. Your HR data is never uploaded.";
+  "Find duplicated roles, payroll overlap, single-owner duties and uneven workload across two merging organizations or the teams of one department. Private: your HR data is never uploaded.";
 
 export const Route = createFileRoute("/")({
-  validateSearch: (search: Record<string, unknown>): { step?: string } => {
+  validateSearch: (search: Record<string, unknown>): { step?: string; mode?: string } => {
     const step = search["step"];
-    return typeof step === "string" ? { step } : {};
+    const mode = search["mode"];
+    return {
+      ...(typeof mode === "string" ? { mode } : {}),
+      ...(typeof step === "string" ? { step } : {}),
+    };
   },
   head: () => ({
     meta: [
@@ -52,11 +62,31 @@ export const Route = createFileRoute("/")({
 });
 
 const STEPS = [
-  { id: "data", label: "Add data" },
-  { id: "overlaps", label: "Review overlaps" },
-  { id: "simulate", label: "Simulate & export" },
+  { id: "data", label: "Add data", departmentLabel: "Add data" },
+  { id: "overlaps", label: "Review overlaps", departmentLabel: "Review overlaps" },
+  { id: "simulate", label: "Simulate & export", departmentLabel: "Plan & export" },
 ] as const;
 type StepId = (typeof STEPS)[number]["id"];
+
+const HEADER: Record<AnalysisMode | "none", { eyebrow: string; heading: string; lead: string }> = {
+  none: {
+    eyebrow: "Role overlap toolkit",
+    heading: "Role overlap tracker",
+    lead: "Find duplicated responsibilities and what they cost, in a merger or inside one department, privately in your browser. Your HR data is never uploaded.",
+  },
+  merger: {
+    eyebrow: "M&A Integration Toolkit",
+    heading: "Merger role overlap tracker",
+    lead: "Find duplicated roles and payroll overlap between two merging organizations, privately in your browser. Your HR data is never uploaded.",
+  },
+  department: {
+    eyebrow: "Department & team review",
+    heading: "Department responsibility overlap review",
+    lead: "Find duplicated effort within and across teams, duties only one person covers, and uneven workload, privately in your browser. Your HR data is never uploaded.",
+  },
+};
+
+const DEFAULT_VIEW: DepartmentView = { groupBy: "team", only: null, scope: "all" };
 
 type AppState = {
   scenarios: Scenario[];
@@ -88,24 +118,37 @@ const initialState = (): AppState => ({
   groups: [],
 });
 
-const sampleEmployees = (): Employee[] =>
-  seedEmployees.map((e) => ({ ...e, id: crypto.randomUUID(), responsibilities: [...e.responsibilities] }));
+const sampleEmployees = (mode: AnalysisMode): Employee[] =>
+  (mode === "department" ? departmentSeed : seedEmployees).map((e) => ({
+    ...e,
+    id: crypto.randomUUID(),
+    responsibilities: [...e.responsibilities],
+  }));
 
 function Index() {
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
   const step: StepId = STEPS.find((s) => s.id === search.step)?.id ?? "data";
+  const mode: AnalysisMode | null = isMode(search.mode) ? search.mode : null;
   const goTo = (id: StepId) =>
-    void navigate({ to: ".", search: { step: id }, replace: true, resetScroll: false });
+    void navigate({ to: ".", search: (prev) => ({ ...prev, step: id }), replace: true, resetScroll: false });
+  const chooseMode = (value: AnalysisMode) => {
+    setView(DEFAULT_VIEW);
+    void navigate({ to: ".", search: (prev) => ({ ...prev, mode: value }), replace: true, resetScroll: false });
+  };
 
   const [state, setState] = useState<AppState>(initialState);
   const [hydrated, setHydrated] = useState(false);
+  // Group and filter choices stay in memory: their values come from the data.
+  const [view, setView] = useState<DepartmentView>(DEFAULT_VIEW);
 
   // Saved data exists only if the visitor turned zero-retention mode off earlier.
   useEffect(() => {
     const saved = loadSaved();
     if (saved) {
-      setState((prev) => ({ ...prev, ...saved.state, zeroRetention: false }));
+      const { mode: savedMode, ...rest } = saved.state;
+      setState((prev) => ({ ...prev, ...rest, zeroRetention: false }));
+      if (!isMode(search.mode)) chooseMode(savedMode ?? "merger");
       if (saved.migrated) {
         toast.info(
           "We found data saved in this browser from an earlier visit, so saving is on. Turn on zero-retention mode to remove it.",
@@ -113,31 +156,57 @@ function Index() {
       }
     }
     setHydrated(true);
+    // Runs once on load: saved data is only read when the page opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const { scenarios, activeId, currency, method, zeroRetention } = state;
+  const { scenarios, activeId, currency, zeroRetention } = state;
+  const savedMethod = state.method;
   useEffect(() => {
     if (!hydrated) return;
     if (zeroRetention) eraseStorage();
-    else saveState({ scenarios, activeId, currency, method });
-  }, [hydrated, zeroRetention, scenarios, activeId, currency, method]);
+    else saveState({ scenarios, activeId, currency, method: savedMethod, ...(mode ? { mode } : {}) });
+  }, [hydrated, zeroRetention, scenarios, activeId, currency, savedMethod, mode]);
 
   // Tell error reporting which strings must never leave the browser.
   useEffect(() => {
     setSensitiveTerms(
       scenarios.flatMap((s) =>
-        s.employees.flatMap((e) => [e.name, e.title, e.department, ...e.responsibilities]),
+        s.employees.flatMap((e) => [
+          e.name,
+          e.title,
+          e.department,
+          e.team ?? "",
+          e.subTeam ?? "",
+          e.location ?? "",
+          e.manager ?? "",
+          ...e.responsibilities,
+        ]),
       ),
     );
   }, [scenarios]);
 
-  const active = scenarios.find((s) => s.id === activeId) ?? scenarios[0] ?? emptyScenario("base", "Base case");
+  const isDepartment = mode === "department";
+  const reviewMode: AnalysisMode = mode ?? "merger";
+  const stored = scenarios.find((s) => s.id === activeId) ?? scenarios[0] ?? emptyScenario("base", "Base case");
+  // Each review type only sees its own kinds of decisions.
+  const active = useMemo(() => scenarioForMode(stored, reviewMode), [stored, reviewMode]);
+  const forMode = useMemo(() => scenarios.map((s) => scenarioForMode(s, reviewMode)), [scenarios, reviewMode]);
+  // A department review never removes roles, so it always uses the split estimate.
+  const method: CostMethod = isDepartment ? "split" : state.method;
   const alias = useMemo(
     () => (state.smart ? buildAliasMap(state.groups) : new Map<string, string>()),
     [state.smart, state.groups],
   );
   const sim = useMemo(() => simulate(active, method, alias), [active, method, alias]);
-  const comparison = useMemo(() => compareScenarios(scenarios, method, alias), [scenarios, method, alias]);
+  const comparison = useMemo(() => compareScenarios(forMode, method, alias), [forMode, method, alias]);
+  const insights = useMemo(
+    () => (isDepartment ? departmentInsights(active, sim, alias, view.groupBy) : null),
+    [isDepartment, active, sim, alias, view.groupBy],
+  );
+  // A filter on a group that no longer exists (other scenario, removed people) falls back to all.
+  const shownView: DepartmentView =
+    view.only && !insights?.groups.some((g) => g.name === view.only) ? { ...view, only: null } : view;
   const phrases = useMemo(() => uniquePhrases(scenarios), [scenarios]);
   const duplicatedKeys = useMemo(() => new Set(sim.overlaps.map((o) => o.key)), [sim]);
   const isDuplicated = (responsibility: string) =>
@@ -154,10 +223,13 @@ function Index() {
 
   const loadSample = () => {
     if (active.employees.length === 0) {
-      updateActive((s) => ({ ...s, employees: sampleEmployees(), keepers: {}, roleStatus: {} }));
+      updateActive((s) => ({ id: s.id, name: s.name, employees: sampleEmployees(reviewMode), keepers: {}, roleStatus: {} }));
       toast.success("Sample scenario loaded.");
     } else {
-      addScenario({ ...emptyScenario(crypto.randomUUID(), "Sample scenario"), employees: sampleEmployees() });
+      addScenario({
+        ...emptyScenario(crypto.randomUUID(), "Sample scenario"),
+        employees: sampleEmployees(reviewMode),
+      });
       toast.success('Sample loaded as a new scenario, "Sample scenario". Your data is untouched.');
     }
   };
@@ -165,7 +237,7 @@ function Index() {
   const importEmployees = (list: Employee[], replace: boolean) => {
     updateActive((s) =>
       replace
-        ? { ...s, employees: list, keepers: {}, roleStatus: {} }
+        ? { id: s.id, name: s.name, employees: list, keepers: {}, roleStatus: {} }
         : { ...s, employees: [...s.employees, ...list] },
     );
     toast.success(`Imported ${list.length} ${list.length === 1 ? "employee" : "employees"}.`);
@@ -199,6 +271,17 @@ function Index() {
       return { ...s, roleStatus };
     });
 
+  /** Department review: a duty is either consolidated with its owner or intentional shared coverage. */
+  const setDutyMark = (kind: "shared" | "merged", key: string, value: boolean) =>
+    updateActive((s) => {
+      const shared = { ...s.shared };
+      const merged = { ...s.merged };
+      delete shared[key];
+      delete merged[key];
+      if (value) (kind === "shared" ? shared : merged)[key] = true;
+      return { ...s, shared, merged };
+    });
+
   const setGroups = (found: string[][]) =>
     setState((prev) => {
       const earlier = new Map(prev.groups.map((g) => [groupKey(g.phrases), g.status]));
@@ -215,6 +298,7 @@ function Index() {
     eraseStorage();
     setSensitiveTerms([]);
     setState(initialState());
+    setView(DEFAULT_VIEW);
     goTo("data");
     toast.success("All data erased from this browser.");
   };
@@ -222,6 +306,9 @@ function Index() {
   const money = (value: number) => formatMoney(value, currency);
   const stepIndex = STEPS.findIndex((s) => s.id === step);
   const next = STEPS[stepIndex + 1];
+  const header = HEADER[mode ?? "none"];
+  const departmentProps =
+    insights && active.employees.length > 0 ? { insights, view: shownView, onView: setView } : null;
 
   return (
     <div className="min-h-screen bg-background">
@@ -230,16 +317,44 @@ function Index() {
       <header className="brief-gradient text-surface-foreground">
         <div className="mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-14">
           <p className="text-xs font-semibold uppercase tracking-[0.28em] text-surface-foreground/70">
-            M&amp;A Integration Toolkit
+            {header.eyebrow}
           </p>
           <h1 className="mt-4 max-w-2xl text-3xl font-semibold leading-tight sm:text-5xl">
-            Merger role overlap tracker
+            {header.heading}
           </h1>
-          <p className="mt-4 max-w-2xl text-base text-surface-foreground/80">
-            Find duplicated roles and payroll overlap between two merging organizations, privately in
-            your browser. Your HR data is never uploaded.
-          </p>
+          <p className="mt-4 max-w-2xl text-base text-surface-foreground/80">{header.lead}</p>
 
+          {mode && insights && (
+            <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <StatCard
+                icon={<Users className="size-4" />}
+                label="People"
+                value={String(sim.headcount)}
+                hint={`${insights.groups.length} ${(insights.groups.length === 1 ? GROUP_LABEL[insights.groupBy].one : GROUP_LABEL[insights.groupBy].many).toLowerCase()} · payroll ${money(sim.payroll)}`}
+              />
+              <StatCard
+                icon={<Layers className="size-4" />}
+                label="Duplicated duties"
+                value={String(sim.openOverlaps)}
+                hint={`${insights.within} within one ${GROUP_LABEL[insights.groupBy].one.toLowerCase()} · ${insights.across} across · of ${sim.responsibilityCount} tracked`}
+              />
+              <StatCard
+                icon={<Wallet className="size-4" />}
+                label="Est. duplicated cost"
+                value={money(sim.redundant)}
+                hint={`Estimate · ${sim.duplicatedPeople} people involved`}
+                highlight
+              />
+              <StatCard
+                icon={<ShieldAlert className="size-4" />}
+                label="Single-owner duties"
+                value={String(insights.singleOwner.length)}
+                hint={`Key-person risk · ${insights.heavy.length} with a heavy load`}
+              />
+            </div>
+          )}
+
+          {mode === "merger" && (
           <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <StatCard
               icon={<Users className="size-4" />}
@@ -267,6 +382,7 @@ function Index() {
               highlight
             />
           </div>
+          )}
         </div>
       </header>
 
@@ -284,6 +400,12 @@ function Index() {
           onErase={eraseAll}
         />
 
+        {!mode && <ModeChooser onChoose={chooseMode} />}
+
+        {mode && (
+          <>
+        <ModeSwitch mode={mode} onChange={chooseMode} />
+
         <ScenarioBar
           scenarios={scenarios}
           activeId={active.id}
@@ -295,9 +417,11 @@ function Index() {
             addScenario({
               id: crypto.randomUUID(),
               name,
-              employees: active.employees.map((e) => ({ ...e, responsibilities: [...e.responsibilities] })),
-              keepers: { ...active.keepers },
-              roleStatus: { ...active.roleStatus },
+              employees: stored.employees.map((e) => ({ ...e, responsibilities: [...e.responsibilities] })),
+              keepers: { ...stored.keepers },
+              roleStatus: { ...stored.roleStatus },
+              shared: { ...stored.shared },
+              merged: { ...stored.merged },
             })
           }
           onDelete={() =>
@@ -332,7 +456,7 @@ function Index() {
                 >
                   {index + 1}
                 </span>
-                {item.label}
+                {isDepartment ? item.departmentLabel : item.label}
               </button>
             );
           })}
@@ -340,6 +464,8 @@ function Index() {
 
         {step === "data" && (
           <DataStep
+            mode={mode}
+            {...(departmentProps ? { department: departmentProps } : {})}
             employees={active.employees}
             currency={currency}
             isDuplicated={isDuplicated}
@@ -358,7 +484,22 @@ function Index() {
             method={method}
             onKeeper={setKeeper}
             onStatus={setStatus}
-            onReset={() => updateActive((s) => ({ ...s, keepers: {}, roleStatus: {} }))}
+            onReset={() =>
+              updateActive((s) =>
+                isDepartment
+                  ? { id: s.id, name: s.name, employees: s.employees, keepers: {}, roleStatus: s.roleStatus }
+                  : { ...s, keepers: {}, roleStatus: {} },
+              )
+            }
+            {...(departmentProps
+              ? {
+                  department: {
+                    ...departmentProps,
+                    onShared: (key: string, value: boolean) => setDutyMark("shared", key, value),
+                    onMerged: (key: string, value: boolean) => setDutyMark("merged", key, value),
+                  },
+                }
+              : {})}
           >
             <SmartMatching
               enabled={state.smart}
@@ -386,15 +527,18 @@ function Index() {
             currency={currency}
             method={method}
             onMethod={(value) => setState((prev) => ({ ...prev, method: value }))}
+            {...(insights ? { insights } : {})}
           />
         )}
 
         {next && active.employees.length > 0 && (
           <div className="flex justify-end">
             <Button onClick={() => goTo(next.id)}>
-              Next: {next.label} <ArrowRight className="size-4" />
+              Next: {isDepartment ? next.departmentLabel : next.label} <ArrowRight className="size-4" />
             </Button>
           </div>
+        )}
+          </>
         )}
       </main>
     </div>

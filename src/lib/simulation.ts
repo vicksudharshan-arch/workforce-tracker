@@ -14,7 +14,42 @@ export type Scenario = {
   keepers: Record<string, string>;
   /** Employee id -> what happens to that role in this scenario. */
   roleStatus: Record<string, RoleStatus>;
+  /** Overlap key -> intentional shared coverage (shift cover, backup): never counted as redundant. */
+  shared?: Record<string, true>;
+  /** Overlap key -> the duty is consolidated with its owner; the other owners hand it over. */
+  merged?: Record<string, true>;
 };
+
+export type AnalysisMode = "merger" | "department";
+export const isMode = (value: unknown): value is AnalysisMode =>
+  value === "merger" || value === "department";
+
+/**
+ * Each review type has its own kinds of decisions. Mergers decide on roles
+ * (consolidated / removed); department reviews decide on duties (consolidate
+ * with one owner / intentional shared coverage) and never remove people.
+ */
+export function scenarioForMode(scenario: Scenario, mode: AnalysisMode): Scenario {
+  const { shared, merged, ...rest } = scenario;
+  if (mode === "merger") return rest;
+  return { ...rest, roleStatus: {}, ...(shared ? { shared } : {}), ...(merged ? { merged } : {}) };
+}
+
+/** Rewrites AI-matched wordings to one shared label and drops repeats within a person. */
+export function canonicalEmployees(employees: Employee[], alias: Map<string, string>): Employee[] {
+  return employees.map((employee) => {
+    const seen = new Set<string>();
+    const responsibilities: string[] = [];
+    for (const responsibility of employee.responsibilities) {
+      const label = alias.get(normalize(responsibility)) ?? responsibility;
+      const key = normalize(label);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      responsibilities.push(label);
+    }
+    return { ...employee, responsibilities };
+  });
+}
 
 export type MatchGroup = {
   id: string;
@@ -83,6 +118,10 @@ export type SimOverlap = {
   keeperId: string | null;
   keeperChosen: boolean;
   resolved: boolean;
+  /** Marked as intentional shared coverage: costs nothing and is not an open overlap. */
+  shared: boolean;
+  /** Consolidated with the keeper: the other owners hand this duty over. */
+  merged: boolean;
   redundantCost: number;
 };
 
@@ -94,6 +133,8 @@ export type SimResult = {
   remainingPayroll: number;
   redundant: number;
   openOverlaps: number;
+  sharedCount: number;
+  mergedCount: number;
   removedCount: number;
   consolidatedCount: number;
   duplicatedPeople: number;
@@ -107,18 +148,7 @@ export function simulate(
 ): SimResult {
   const original = new Map(scenario.employees.map((e) => [e.id, e]));
   // Rewrite AI-matched wordings to one label, then reuse the base overlap logic unchanged.
-  const canonical: Employee[] = scenario.employees.map((employee) => {
-    const seen = new Set<string>();
-    const responsibilities: string[] = [];
-    for (const responsibility of employee.responsibilities) {
-      const label = alias.get(normalize(responsibility)) ?? responsibility;
-      const key = normalize(label);
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
-      responsibilities.push(label);
-    }
-    return { ...employee, responsibilities };
-  });
+  const canonical = canonicalEmployees(scenario.employees, alias);
 
   const costOf = (person: Employee) => person.salary / Math.max(1, person.responsibilities.length);
   const statusOf = (id: string) => scenario.roleStatus[id];
@@ -131,9 +161,11 @@ export function simulate(
     // Default keeper: the cheapest allocated cost, as in findOverlaps.
     const cheapest = [...active].sort((a, b) => costOf(a) - costOf(b))[0];
     const keeperId = keeperChosen ? chosen : (cheapest?.id ?? null);
-    const resolved = active.length < 2;
+    const shared = scenario.shared?.[key] === true;
+    const merged = !shared && scenario.merged?.[key] === true && active.length >= 2;
+    const resolved = active.length < 2 || merged;
 
-    const splitCost = resolved
+    const splitCost = resolved || shared
       ? 0
       : active.filter((p) => p.id !== keeperId).reduce((sum, p) => sum + costOf(p), 0);
     const removedCost = overlap.employees
@@ -160,6 +192,8 @@ export function simulate(
       keeperId,
       keeperChosen,
       resolved,
+      shared,
+      merged,
       redundantCost: method === "split" ? splitCost : removedCost,
     };
   });
@@ -177,7 +211,9 @@ export function simulate(
     remainingPayroll: payroll - removedPayroll,
     redundant:
       method === "split" ? overlaps.reduce((sum, o) => sum + o.redundantCost, 0) : removedPayroll,
-    openOverlaps: overlaps.filter((o) => !o.resolved).length,
+    openOverlaps: overlaps.filter((o) => !o.resolved && !o.shared).length,
+    sharedCount: overlaps.filter((o) => o.shared).length,
+    mergedCount: overlaps.filter((o) => o.merged).length,
     removedCount: removed.length,
     consolidatedCount: consolidated.length,
     duplicatedPeople: new Set(overlaps.flatMap((o) => o.owners.map((e) => e.id))).size,
@@ -195,6 +231,8 @@ export type ComparisonRow = {
   redundant: number;
   /** Payroll saved compared with the base case (the first scenario). */
   savings: number;
+  /** Estimated duplicated cost no longer open, compared with the base case. */
+  costFreed: number;
 };
 
 export function compareScenarios(
@@ -204,6 +242,7 @@ export function compareScenarios(
 ): ComparisonRow[] {
   const results = scenarios.map((scenario) => ({ scenario, sim: simulate(scenario, method, alias) }));
   const basePayroll = results[0]?.sim.remainingPayroll ?? 0;
+  const baseRedundant = results[0]?.sim.redundant ?? 0;
   return results.map(({ scenario, sim }, index) => ({
     id: scenario.id,
     name: scenario.name,
@@ -213,5 +252,6 @@ export function compareScenarios(
     overlaps: sim.openOverlaps,
     redundant: sim.redundant,
     savings: basePayroll - sim.remainingPayroll,
+    costFreed: baseRedundant - sim.redundant,
   }));
 }

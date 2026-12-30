@@ -23,11 +23,11 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { downloadTemplate } from "@/lib/exports";
 import {
-  FIELDS,
   ImportError,
   PRESETS,
   autoMap,
   buildAll,
+  fieldsFor,
   issueMessages,
   parseFile,
   parseText,
@@ -38,7 +38,8 @@ import {
   type Table as DataTable,
 } from "@/lib/import-data";
 import { ORG_LABEL, type Employee, type Org } from "@/lib/ma-tracker";
-import { formatMoney, type Currency } from "@/lib/simulation";
+import { teamOf } from "@/lib/department";
+import { formatMoney, type AnalysisMode, type Currency } from "@/lib/simulation";
 
 type Dataset = { id: number; name: string; table: DataTable; mapping: Mapping; fileOrg: Org };
 
@@ -46,11 +47,13 @@ const friendly = (error: unknown) =>
   error instanceof ImportError ? error.message : "We couldn't read that data. Please check the file and try again.";
 
 export function ImportPanel({
+  mode,
   existingCount,
   currency,
   onImport,
   onClose,
 }: {
+  mode: AnalysisMode;
   existingCount: number;
   currency: Currency;
   onImport: (employees: Employee[], replace: boolean) => void;
@@ -73,7 +76,7 @@ export function ImportPanel({
         id: nextId.current++,
         name: item.name,
         table: item.table,
-        mapping: autoMap(item.table.headers, preset),
+        mapping: autoMap(item.table.headers, preset, mode),
         // A file or sheet named "Target…" or "Acquirer…" picks its side; otherwise they alternate.
         fileOrg: item.orgHint ?? (((prev.length + index) % 2 === 0 ? "acquirer" : "target") as Org),
       })),
@@ -113,7 +116,7 @@ export function ImportPanel({
 
   const changePreset = (value: PresetId) => {
     setPreset(value);
-    setDatasets((prev) => prev.map((d) => ({ ...d, mapping: autoMap(d.table.headers, value) })));
+    setDatasets((prev) => prev.map((d) => ({ ...d, mapping: autoMap(d.table.headers, value, mode) })));
   };
 
   const patch = (id: number, change: Partial<Dataset>) =>
@@ -121,8 +124,8 @@ export function ImportPanel({
 
   const startIndex = replace ? 0 : existingCount;
   const built = useMemo(
-    () => buildAll(datasets, { anonymize, startIndex }),
-    [datasets, anonymize, startIndex],
+    () => buildAll(datasets, { anonymize, startIndex, mode }),
+    [datasets, anonymize, startIndex, mode],
   );
   const messages = issueMessages(built.issues);
 
@@ -158,8 +161,9 @@ export function ImportPanel({
             </SelectContent>
           </Select>
           <p className="text-xs text-muted-foreground">
-            Export a CSV or Excel report of employees with job title, department, salary and
-            responsibilities, then drop it here.
+            {mode === "department"
+              ? "Export a CSV or Excel report of employees with job title, team, salary and responsibilities, then drop it here."
+              : "Export a CSV or Excel report of employees with job title, department, salary and responsibilities, then drop it here."}
           </p>
         </div>
 
@@ -168,16 +172,16 @@ export function ImportPanel({
             Templates
           </p>
           <div className="flex flex-wrap gap-2">
-            <Button variant="outline" size="sm" onClick={() => void downloadTemplate("blank", "csv")}>
+            <Button variant="outline" size="sm" onClick={() => void downloadTemplate("blank", "csv", mode)}>
               Download blank template (CSV)
             </Button>
-            <Button variant="outline" size="sm" onClick={() => void downloadTemplate("blank", "xlsx")}>
+            <Button variant="outline" size="sm" onClick={() => void downloadTemplate("blank", "xlsx", mode)}>
               Download blank template (XLSX)
             </Button>
-            <Button variant="outline" size="sm" onClick={() => void downloadTemplate("sample", "csv")}>
+            <Button variant="outline" size="sm" onClick={() => void downloadTemplate("sample", "csv", mode)}>
               Download sample file (CSV)
             </Button>
-            <Button variant="outline" size="sm" onClick={() => void downloadTemplate("sample", "xlsx")}>
+            <Button variant="outline" size="sm" onClick={() => void downloadTemplate("sample", "xlsx", mode)}>
               Download sample file (XLSX)
             </Button>
           </div>
@@ -203,7 +207,9 @@ export function ImportPanel({
           <Upload className="size-6 text-muted-foreground" />
           <p className="mt-3 text-sm font-medium">Drag and drop files here</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            CSV, TSV, TXT, XLSX, XLS or JSON. Add two files (or a workbook with one sheet per company) to mark one as Acquirer and one as Target.
+            {mode === "department"
+              ? "CSV, TSV, TXT, XLSX, XLS or JSON. One file with everyone in the department is enough; several files or sheets are combined."
+              : "CSV, TSV, TXT, XLSX, XLS or JSON. Add two files (or a workbook with one sheet per company) to mark one as Acquirer and one as Target."}
           </p>
           <input
             ref={fileInput}
@@ -250,6 +256,7 @@ export function ImportPanel({
         <DatasetCard
           key={dataset.id}
           dataset={dataset}
+          mode={mode}
           anonymize={anonymize}
           startIndex={startIndex}
           currency={currency}
@@ -302,6 +309,7 @@ export function ImportPanel({
 
 function DatasetCard({
   dataset,
+  mode,
   anonymize,
   startIndex,
   currency,
@@ -310,6 +318,7 @@ function DatasetCard({
   onRemove,
 }: {
   dataset: Dataset;
+  mode: AnalysisMode;
   anonymize: boolean;
   startIndex: number;
   currency: Currency;
@@ -323,10 +332,12 @@ function DatasetCard({
       buildAll([{ table: { headers: table.headers, rows: table.rows.slice(0, 5) }, mapping, fileOrg }], {
         anonymize,
         startIndex,
+        mode,
       }).employees,
-    [table, mapping, fileOrg, anonymize, startIndex],
+    [table, mapping, fileOrg, anonymize, startIndex, mode],
   );
   const orgFromColumn = usesOrgColumn(table, mapping);
+  const isDepartment = mode === "department";
 
   return (
     <div className="mt-6 rounded-lg border p-4" role="group" aria-label={`Data from ${dataset.name}`}>
@@ -347,7 +358,7 @@ function DatasetCard({
         Match your columns
       </p>
       <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {FIELDS.map((field) => (
+        {fieldsFor(mode).map((field) => (
           <div key={field.key} className="space-y-1.5">
             <Label htmlFor={`map-${dataset.id}-${field.key}`} className="text-xs">
               {field.label}
@@ -370,6 +381,7 @@ function DatasetCard({
             </Select>
           </div>
         ))}
+        {!isDepartment && (
         <div className="space-y-1.5">
           <Label htmlFor={`org-${dataset.id}`} className="text-xs">
             This file is from the
@@ -392,6 +404,7 @@ function DatasetCard({
             </p>
           )}
         </div>
+        )}
       </div>
 
       <p className="mt-5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
@@ -403,8 +416,8 @@ function DatasetCard({
             <TableRow>
               <TableHead>Name</TableHead>
               <TableHead>Job title</TableHead>
-              <TableHead>Department</TableHead>
-              <TableHead>Organization</TableHead>
+              <TableHead>{isDepartment ? "Team" : "Department"}</TableHead>
+              <TableHead>{isDepartment ? "Location / manager" : "Organization"}</TableHead>
               <TableHead className="text-right">Salary</TableHead>
               <TableHead>Responsibilities</TableHead>
             </TableRow>
@@ -414,8 +427,16 @@ function DatasetCard({
               <TableRow key={person.id}>
                 <TableCell className="whitespace-nowrap font-medium">{person.name}</TableCell>
                 <TableCell>{person.title}</TableCell>
-                <TableCell>{person.department}</TableCell>
-                <TableCell>{ORG_LABEL[person.org]}</TableCell>
+                <TableCell>
+                  {isDepartment
+                    ? [teamOf(person), person.subTeam].filter(Boolean).join(" · ")
+                    : person.department}
+                </TableCell>
+                <TableCell>
+                  {isDepartment
+                    ? [person.location, person.manager].filter(Boolean).join(" · ") || "—"
+                    : ORG_LABEL[person.org]}
+                </TableCell>
                 <TableCell className="numeric text-right">
                   {formatMoney(person.salary, currency)}
                 </TableCell>

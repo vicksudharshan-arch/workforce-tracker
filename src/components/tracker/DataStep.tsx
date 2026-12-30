@@ -28,10 +28,12 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import { GROUP_LABEL, groupValue, teamOf, type DepartmentInsights } from "@/lib/department";
 import { downloadTemplate } from "@/lib/exports";
 import { ORG_LABEL, parseResponsibilities, type Employee, type Org } from "@/lib/ma-tracker";
-import { formatMoney, type Currency } from "@/lib/simulation";
+import { formatMoney, type AnalysisMode, type Currency } from "@/lib/simulation";
 
+import { GroupBar, type DepartmentView } from "./DepartmentInsights";
 import { ImportPanel } from "./ImportPanel";
 
 const PAGE = 100;
@@ -43,9 +45,13 @@ const emptyForm = {
   org: "acquirer" as Org,
   salary: "",
   responsibilities: "",
+  team: "",
+  subTeam: "",
+  location: "",
+  manager: "",
 };
 
-function TemplateMenu({ label }: { label: string }) {
+function TemplateMenu({ label, mode }: { label: string; mode: AnalysisMode }) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -54,16 +60,16 @@ function TemplateMenu({ label }: { label: string }) {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
-        <DropdownMenuItem onSelect={() => void downloadTemplate("blank", "csv")}>
+        <DropdownMenuItem onSelect={() => void downloadTemplate("blank", "csv", mode)}>
           Blank template (CSV)
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => void downloadTemplate("blank", "xlsx")}>
+        <DropdownMenuItem onSelect={() => void downloadTemplate("blank", "xlsx", mode)}>
           Blank template (XLSX)
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => void downloadTemplate("sample", "csv")}>
+        <DropdownMenuItem onSelect={() => void downloadTemplate("sample", "csv", mode)}>
           Sample file (CSV)
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => void downloadTemplate("sample", "xlsx")}>
+        <DropdownMenuItem onSelect={() => void downloadTemplate("sample", "xlsx", mode)}>
           Sample file (XLSX)
         </DropdownMenuItem>
       </DropdownMenuContent>
@@ -72,6 +78,8 @@ function TemplateMenu({ label }: { label: string }) {
 }
 
 export function DataStep({
+  mode,
+  department,
   employees,
   currency,
   isDuplicated,
@@ -80,6 +88,9 @@ export function DataStep({
   onRemove,
   onLoadSample,
 }: {
+  mode: AnalysisMode;
+  /** Present for a department / team review once there is data. */
+  department?: { insights: DepartmentInsights; view: DepartmentView; onView: (view: DepartmentView) => void };
   employees: Employee[];
   currency: Currency;
   isDuplicated: (responsibility: string) => boolean;
@@ -94,6 +105,11 @@ export function DataStep({
   // Long rosters are shown a page at a time so the page stays fast.
   const [shown, setShown] = useState(PAGE);
   const empty = employees.length === 0;
+  const isDepartment = mode === "department";
+  const insights = department?.insights;
+  const only = department?.view.only ?? null;
+  const roster =
+    insights && only ? employees.filter((e) => groupValue(e, insights.groupBy) === only) : employees;
 
   const addEmployee = () => {
     const responsibilities = parseResponsibilities(form.responsibilities);
@@ -109,10 +125,16 @@ export function DataStep({
       org: form.org,
       salary: Math.max(0, Number(form.salary.replace(/[^0-9.]/g, "")) || 0),
       responsibilities,
+      ...(isDepartment && form.team.trim() ? { team: form.team.trim() } : {}),
+      ...(isDepartment && form.subTeam.trim() ? { subTeam: form.subTeam.trim() } : {}),
+      ...(isDepartment && form.location.trim() ? { location: form.location.trim() } : {}),
+      ...(isDepartment && form.manager.trim() ? { manager: form.manager.trim() } : {}),
     };
     onAdd(employee);
-    setForm({ ...emptyForm, org: form.org });
-    toast.success(`${employee.name} added to the ${ORG_LABEL[employee.org]} org.`);
+    setForm({ ...emptyForm, org: form.org, department: isDepartment ? form.department : "", team: form.team });
+    toast.success(
+      isDepartment ? `${employee.name} added.` : `${employee.name} added to the ${ORG_LABEL[employee.org]} org.`,
+    );
   };
 
   return (
@@ -121,8 +143,9 @@ export function DataStep({
         <section className="panel px-6 py-12 text-center">
           <h2 className="text-xl font-semibold">Start with your own data</h2>
           <p className="mx-auto mt-2 max-w-xl text-sm text-muted-foreground">
-            Import an employee list from each organization, or explore with a sample merger. Everything
-            stays in your browser.
+            {isDepartment
+              ? "Import one employee list for the department, with a team for each person, or explore with a sample department. Everything stays in your browser."
+              : "Import an employee list from each organization, or explore with a sample merger. Everything stays in your browser."}
           </p>
           <div className="mt-6 flex flex-col items-stretch justify-center gap-3 sm:flex-row sm:items-center">
             <Button onClick={() => setShowImport(true)}>
@@ -131,7 +154,7 @@ export function DataStep({
             <Button variant="secondary" onClick={onLoadSample}>
               <Sparkles className="size-4" /> Load sample scenario
             </Button>
-            <TemplateMenu label="Download template" />
+            <TemplateMenu label="Download template" mode={mode} />
           </div>
         </section>
       ) : (
@@ -144,12 +167,13 @@ export function DataStep({
           <Button variant="secondary" onClick={onLoadSample}>
             <Sparkles className="size-4" /> Load sample scenario
           </Button>
-          <TemplateMenu label="Download template" />
+          <TemplateMenu label="Download template" mode={mode} />
         </div>
       )}
 
       {showImport && (
         <ImportPanel
+          mode={mode}
           existingCount={employees.length}
           currency={currency}
           onImport={(list, replace) => {
@@ -165,8 +189,9 @@ export function DataStep({
           <div>
             <h2 className="text-lg font-semibold">Add an employee by hand</h2>
             <p className="mt-1 text-sm text-muted-foreground">
-              Separate responsibilities with commas. Matching duties across either org are flagged
-              automatically.
+              {isDepartment
+                ? "Separate responsibilities with commas. Duties that more than one person covers are flagged automatically."
+                : "Separate responsibilities with commas. Matching duties across either org are flagged automatically."}
             </p>
           </div>
           <Button variant="outline" size="sm" onClick={() => setShowForm((v) => !v)} aria-expanded={showForm}>
@@ -201,17 +226,54 @@ export function DataStep({
                   placeholder="Operations"
                 />
               </Field>
-              <Field label="Organization" id="f-org">
-                <Select value={form.org} onValueChange={(value) => setForm({ ...form, org: value as Org })}>
-                  <SelectTrigger id="f-org">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="acquirer">Acquirer</SelectItem>
-                    <SelectItem value="target">Target</SelectItem>
-                  </SelectContent>
-                </Select>
-              </Field>
+              {isDepartment ? (
+                <>
+                  <Field label="Team" id="f-team">
+                    <Input
+                      id="f-team"
+                      value={form.team}
+                      onChange={(e) => setForm({ ...form, team: e.target.value })}
+                      placeholder="Support"
+                    />
+                  </Field>
+                  <Field label="Sub-team (optional)" id="f-subteam">
+                    <Input
+                      id="f-subteam"
+                      value={form.subTeam}
+                      onChange={(e) => setForm({ ...form, subTeam: e.target.value })}
+                      placeholder="Tier 2"
+                    />
+                  </Field>
+                  <Field label="Location (optional)" id="f-location">
+                    <Input
+                      id="f-location"
+                      value={form.location}
+                      onChange={(e) => setForm({ ...form, location: e.target.value })}
+                      placeholder="Leeds"
+                    />
+                  </Field>
+                  <Field label="Manager (optional)" id="f-manager">
+                    <Input
+                      id="f-manager"
+                      value={form.manager}
+                      onChange={(e) => setForm({ ...form, manager: e.target.value })}
+                      placeholder="Sam Rivera"
+                    />
+                  </Field>
+                </>
+              ) : (
+                <Field label="Organization" id="f-org">
+                  <Select value={form.org} onValueChange={(value) => setForm({ ...form, org: value as Org })}>
+                    <SelectTrigger id="f-org">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="acquirer">Acquirer</SelectItem>
+                      <SelectItem value="target">Target</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+              )}
               <Field label={`Annual salary (${currency})`} id="f-salary">
                 <Input
                   id="f-salary"
@@ -239,22 +301,34 @@ export function DataStep({
       </section>
 
       {!empty && (
-        <section>
-          <h2 className="text-lg font-semibold">Combined roster</h2>
-          <div className="panel mt-5 overflow-x-auto">
+        <section className="space-y-5" aria-label="Roster">
+          {department && (
+            <GroupBar insights={department.insights} view={department.view} onView={department.onView} />
+          )}
+          <h2 className="text-lg font-semibold">{isDepartment ? "Team roster" : "Combined roster"}</h2>
+          <div className="panel overflow-x-auto">
             <Table>
               <TableHeader>
                 <TableRow>
                   <TableHead>Employee</TableHead>
-                  <TableHead>Org</TableHead>
-                  <TableHead>Department</TableHead>
+                  {isDepartment ? (
+                    <>
+                      <TableHead>Team</TableHead>
+                      <TableHead>Location / manager</TableHead>
+                    </>
+                  ) : (
+                    <>
+                      <TableHead>Org</TableHead>
+                      <TableHead>Department</TableHead>
+                    </>
+                  )}
                   <TableHead>Responsibilities</TableHead>
                   <TableHead className="text-right">Salary</TableHead>
                   <TableHead className="w-10" />
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {employees.slice(0, shown).map((person) => (
+                {roster.slice(0, shown).map((person) => (
                   <TableRow key={person.id}>
                     <TableCell>
                       <p className="whitespace-nowrap font-medium">{person.name}</p>
@@ -265,13 +339,30 @@ export function DataStep({
                         </p>
                       ))}
                     </TableCell>
-                    <TableCell>
-                      <Badge variant={person.org === "acquirer" ? "default" : "outline"}>
-                        <Building2 className="mr-1 size-3" />
-                        {ORG_LABEL[person.org]}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="text-sm text-muted-foreground">{person.department}</TableCell>
+                    {isDepartment ? (
+                      <>
+                        <TableCell className="text-sm">
+                          <p className="whitespace-nowrap">{teamOf(person)}</p>
+                          {person.subTeam && (
+                            <p className="text-xs text-muted-foreground">{person.subTeam}</p>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-sm text-muted-foreground">
+                          <p className="whitespace-nowrap">{person.location ?? "—"}</p>
+                          {person.manager && <p className="whitespace-nowrap text-xs">{person.manager}</p>}
+                        </TableCell>
+                      </>
+                    ) : (
+                      <>
+                        <TableCell>
+                          <Badge variant={person.org === "acquirer" ? "default" : "outline"}>
+                            <Building2 className="mr-1 size-3" />
+                            {ORG_LABEL[person.org]}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-sm text-muted-foreground">{person.department}</TableCell>
+                      </>
+                    )}
                     <TableCell className="min-w-56">
                       <div className="flex flex-wrap gap-1.5">
                         {person.responsibilities.map((responsibility) => (
@@ -306,13 +397,15 @@ export function DataStep({
               </TableBody>
             </Table>
           </div>
-          {employees.length > PAGE && (
-            <div className="mt-4 flex flex-col items-start gap-3 sm:flex-row sm:items-center">
+          {(roster.length > PAGE || roster.length !== employees.length) && (
+            <div className="flex flex-col items-start gap-3 sm:flex-row sm:items-center">
               <p className="text-sm text-muted-foreground">
-                Showing {Math.min(shown, employees.length).toLocaleString("en-US")} of{" "}
-                {employees.length.toLocaleString("en-US")} employees. Totals above include everyone.
+                Showing {Math.min(shown, roster.length).toLocaleString("en-US")} of{" "}
+                {roster.length.toLocaleString("en-US")} employees
+                {insights && only ? ` in ${only} (${GROUP_LABEL[insights.groupBy].one.toLowerCase()})` : ""}. Totals
+                above include everyone.
               </p>
-              {shown < employees.length && (
+              {shown < roster.length && (
                 <Button variant="outline" size="sm" onClick={() => setShown((n) => n + PAGE)}>
                   Show {PAGE} more
                 </Button>

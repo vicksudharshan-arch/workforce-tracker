@@ -1,6 +1,7 @@
+import { GROUP_LABEL, departmentSeed, groupValue, type DepartmentInsights } from "./department";
 import { ORG_LABEL, seedEmployees } from "./ma-tracker";
-import { TEMPLATE_HEADERS, employeesToRows } from "./import-data";
-import type { ComparisonRow, Currency, SimResult } from "./simulation";
+import { employeesToRows, templateHeaders } from "./import-data";
+import type { AnalysisMode, ComparisonRow, Currency, SimResult } from "./simulation";
 
 /** All files are generated in the browser from in-memory data. */
 type Cell = string | number;
@@ -41,11 +42,26 @@ export async function downloadXlsx(rows: Cell[][], filename: string, sheetName: 
   );
 }
 
-const sampleRows = (): Cell[][] => [TEMPLATE_HEADERS, ...employeesToRows(seedEmployees)];
+export function templateRows(kind: "blank" | "sample", mode: AnalysisMode): Cell[][] {
+  const headers = templateHeaders(mode);
+  if (kind === "blank") return [headers];
+  return [headers, ...employeesToRows(mode === "department" ? departmentSeed : seedEmployees, mode)];
+}
 
-export function downloadTemplate(kind: "blank" | "sample", format: "csv" | "xlsx") {
-  const rows = kind === "blank" ? [TEMPLATE_HEADERS] : sampleRows();
-  const name = kind === "blank" ? "employee-template" : "sample-merger-scenario";
+export function downloadTemplate(
+  kind: "blank" | "sample",
+  format: "csv" | "xlsx",
+  mode: AnalysisMode = "merger",
+) {
+  const rows = templateRows(kind, mode);
+  const name =
+    mode === "department"
+      ? kind === "blank"
+        ? "department-review-template"
+        : "sample-department-review"
+      : kind === "blank"
+        ? "employee-template"
+        : "sample-merger-scenario";
   if (format === "csv") {
     downloadCsv(rows, `${name}.csv`);
     return Promise.resolve();
@@ -53,7 +69,41 @@ export function downloadTemplate(kind: "blank" | "sample", format: "csv" | "xlsx
   return downloadXlsx(rows, `${name}.xlsx`, "Employees");
 }
 
-export function overlapRows(sim: SimResult): Cell[][] {
+export function overlapRows(sim: SimResult, insights?: DepartmentInsights): Cell[][] {
+  if (insights) {
+    const label = GROUP_LABEL[insights.groupBy];
+    return [
+      [
+        "Responsibility",
+        "Match type",
+        "Wordings",
+        "Owners",
+        "Owner names",
+        label.many,
+        "Scope",
+        "Owner (suggested or chosen)",
+        "Status",
+        "Combined salary of owners",
+        "Estimated duplicated cost",
+      ],
+      ...sim.overlaps.map((o) => {
+        const groups = insights.scope.get(o.key) ?? [];
+        return [
+          o.responsibility,
+          o.aiMatched ? "AI match" : "Exact",
+          o.phrases.join(" | "),
+          o.owners.length,
+          o.owners.map((p) => p.name).join("; "),
+          groups.join("; "),
+          groups.length > 1 ? `Across ${label.many.toLowerCase()}` : `Within one ${label.one.toLowerCase()}`,
+          o.shared ? "" : (o.owners.find((p) => p.id === o.keeperId)?.name ?? ""),
+          o.shared ? "Shared coverage (intentional)" : o.merged ? "Consolidated" : "Open",
+          Math.round(o.totalSalary),
+          Math.round(o.redundantCost),
+        ];
+      }),
+    ];
+  }
   const nameOf = (id: string | null, owners: SimResult["overlaps"][number]["owners"]) =>
     owners.find((o) => o.id === id)?.name ?? "";
   return [
@@ -86,7 +136,64 @@ export function overlapRows(sim: SimResult): Cell[][] {
   ];
 }
 
-export const comparisonRows = (rows: ComparisonRow[]): Cell[][] => [
+/** Responsibilities that only one person holds: nobody covers them if that person is away. */
+export const keyPersonRows = (insights: DepartmentInsights): Cell[][] => [
+  ["Responsibility", "Only owner", "Job title", GROUP_LABEL[insights.groupBy].one, "Note"],
+  ...insights.singleOwner.map((item) => [
+    item.responsibility,
+    item.owner.name,
+    item.owner.title,
+    groupValue(item.owner, insights.groupBy),
+    item.fromConsolidation ? "Single owner after consolidation in this scenario" : "",
+  ]),
+];
+
+export const workloadRows = (insights: DepartmentInsights): Cell[][] => [
+  [
+    GROUP_LABEL[insights.groupBy].one,
+    "People",
+    "Total payroll",
+    "Average duties per person",
+    "Open overlaps within",
+    "Open overlaps shared with others",
+    "Single-owner responsibilities",
+    "People with a heavy load",
+  ],
+  ...insights.groups.map((g) => [
+    g.name,
+    g.people,
+    Math.round(g.payroll),
+    Math.round(g.averageLoad * 10) / 10,
+    g.within,
+    g.across,
+    g.singleOwner,
+    g.heavy,
+  ]),
+];
+
+export const comparisonRows = (rows: ComparisonRow[], mode: AnalysisMode = "merger"): Cell[][] =>
+  mode === "department"
+    ? [
+        [
+          "Scenario",
+          "People",
+          "Total payroll",
+          "Open overlaps",
+          "Estimated duplicated cost",
+          "Estimated cost freed vs base case",
+        ],
+        ...rows.map((r) => [
+          r.isBase ? `${r.name} (base case)` : r.name,
+          r.headcount,
+          Math.round(r.payroll),
+          r.overlaps,
+          Math.round(r.redundant),
+          Math.round(r.costFreed),
+        ]),
+      ]
+    : mergerComparisonRows(rows);
+
+const mergerComparisonRows = (rows: ComparisonRow[]): Cell[][] => [
   ["Scenario", "Headcount", "Total payroll", "Overlaps", "Redundant cost", "Savings vs base case"],
   ...rows.map((r) => [
     r.isBase ? `${r.name} (base case)` : r.name,
@@ -106,9 +213,11 @@ export async function downloadSummaryPdf(input: {
   currency: Currency;
   sim: SimResult;
   comparison: ComparisonRow[];
+  /** Present for a department / team review. */
+  insights?: DepartmentInsights;
 }) {
   const { jsPDF } = await import("jspdf");
-  const { sim, comparison, currency } = input;
+  const { sim, comparison, currency, insights } = input;
   const doc = new jsPDF({ unit: "pt", format: "a4" });
   const left = 40;
   const right = 555;
@@ -158,25 +267,32 @@ export async function downloadSummaryPdf(input: {
   doc.setFont("helvetica", "bold");
   doc.setFontSize(18);
   doc.setTextColor(28, 42, 68);
-  doc.text("Merger role overlap summary", left, 56);
+  doc.text(insights ? "Department responsibility overlap summary" : "Merger role overlap summary", left, 56);
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
   doc.setTextColor(95, 105, 125);
   put(
     fit(
-      `Scenario: ${input.scenarioName}   |   ${new Date().toLocaleDateString("en-US", { dateStyle: "medium" })}   |   Cost method: ${input.methodLabel}`,
+      `Scenario: ${input.scenarioName}   |   ${new Date().toLocaleDateString("en-US", { dateStyle: "medium" })}   |   ${insights ? "Costs are estimates of duplicated effort" : `Cost method: ${input.methodLabel}`}`,
       right - left,
     ),
     left,
     74,
   );
 
-  const stats: [string, string][] = [
-    ["Remaining headcount", `${sim.remainingHeadcount} of ${sim.headcount}`],
-    ["Remaining payroll", money(sim.remainingPayroll)],
-    ["Open overlaps", String(sim.openOverlaps)],
-    ["Redundant cost", money(sim.redundant)],
-  ];
+  const stats: [string, string][] = insights
+    ? [
+        ["People", String(sim.headcount)],
+        ["Total payroll", money(sim.payroll)],
+        ["Open overlaps", String(sim.openOverlaps)],
+        ["Est. duplicated cost", money(sim.redundant)],
+      ]
+    : [
+        ["Remaining headcount", `${sim.remainingHeadcount} of ${sim.headcount}`],
+        ["Remaining payroll", money(sim.remainingPayroll)],
+        ["Open overlaps", String(sim.openOverlaps)],
+        ["Redundant cost", money(sim.redundant)],
+      ];
   const boxWidth = (right - left - 30) / 4;
   stats.forEach(([label, value], i) => {
     const x = left + i * (boxWidth + 10);
@@ -194,6 +310,22 @@ export async function downloadSummaryPdf(input: {
   });
 
   let y = 170;
+  if (insights) {
+    const label = GROUP_LABEL[insights.groupBy];
+    doc.setFontSize(9.5);
+    doc.setTextColor(40, 48, 66);
+    doc.text(
+      `Overlaps within one ${label.one.toLowerCase()}: ${insights.within}   |   Across ${label.many.toLowerCase()}: ${insights.across}   |   Shared coverage: ${sim.sharedCount}   |   Consolidated: ${sim.mergedCount}`,
+      left,
+      160,
+    );
+    doc.text(
+      `Single-owner responsibilities (key-person risk): ${insights.singleOwner.length}   |   People with a heavy load (${insights.heavyFrom}+ duties): ${insights.heavy.length}`,
+      left,
+      174,
+    );
+    y = 200;
+  }
   const table = (title: string, columns: Column[], rows: string[][], reserve: number) => {
     doc.setFont("helvetica", "bold");
     doc.setFontSize(11.5);
@@ -240,11 +372,11 @@ export async function downloadSummaryPdf(input: {
     "Scenario comparison",
     [
       { label: "SCENARIO", width: 150 },
-      { label: "HEADCOUNT", width: 60, align: "right" },
+      { label: insights ? "PEOPLE" : "HEADCOUNT", width: 60, align: "right" },
       { label: "PAYROLL", width: 90, align: "right" },
       { label: "OVERLAPS", width: 55, align: "right" },
-      { label: "REDUNDANT", width: 70, align: "right" },
-      { label: "SAVINGS VS BASE", width: 90, align: "right" },
+      { label: insights ? "EST. COST" : "REDUNDANT", width: 70, align: "right" },
+      { label: insights ? "FREED VS BASE" : "SAVINGS VS BASE", width: 90, align: "right" },
     ],
     comparison.map((r) => [
       r.isBase ? `${r.name} (base)` : r.name,
@@ -252,7 +384,7 @@ export async function downloadSummaryPdf(input: {
       money(r.payroll),
       String(r.overlaps),
       money(r.redundant),
-      r.isBase ? "-" : money(r.savings),
+      r.isBase ? "-" : money(insights ? r.costFreed : r.savings),
     ]),
     330,
   );
@@ -262,13 +394,17 @@ export async function downloadSummaryPdf(input: {
     [
       { label: "RESPONSIBILITY", width: 150 },
       { label: "OWNERS", width: 180 },
-      { label: "KEEPER", width: 95 },
-      { label: "REDUNDANT", width: 90, align: "right" },
+      { label: insights ? "OWNER" : "KEEPER", width: 95 },
+      { label: insights ? "EST. COST" : "REDUNDANT", width: 90, align: "right" },
     ],
     sim.overlaps.map((o) => [
       `${o.responsibility}${o.aiMatched ? " (AI match)" : ""}`,
       o.owners.map((p) => p.name).join(", "),
-      o.resolved ? "Resolved" : (o.owners.find((p) => p.id === o.keeperId)?.name ?? ""),
+      o.shared
+        ? "Shared coverage"
+        : o.resolved && !o.merged
+          ? "Resolved"
+          : (o.owners.find((p) => p.id === o.keeperId)?.name ?? ""),
       money(o.redundantCost),
     ]),
     40,
@@ -283,5 +419,5 @@ export async function downloadSummaryPdf(input: {
     815,
   );
 
-  downloadBlob(doc.output("blob"), "merger-overlap-summary.pdf");
+  downloadBlob(doc.output("blob"), insights ? "department-overlap-summary.pdf" : "merger-overlap-summary.pdf");
 }

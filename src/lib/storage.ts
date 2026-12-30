@@ -1,5 +1,5 @@
 import { LEGACY_STORAGE_KEY, seedEmployees, type Employee } from "./ma-tracker";
-import type { CostMethod, Currency, Scenario } from "./simulation";
+import { isMode, type AnalysisMode, type CostMethod, type Currency, type Scenario } from "./simulation";
 
 /** The only place the app touches browser storage. */
 const STORAGE_PREFIX = "ma-org-tracker:";
@@ -10,6 +10,8 @@ export type PersistedState = {
   activeId: string;
   currency: Currency;
   method: CostMethod;
+  /** Review type in use when the data was saved. */
+  mode?: AnalysisMode;
 };
 
 const isScenario = (value: unknown): value is Scenario =>
@@ -40,6 +42,7 @@ export function loadSaved(): { state: PersistedState; migrated: boolean } | null
               : (scenarios[0]?.id ?? "base"),
             currency: parsed.currency ?? "USD",
             method: parsed.method === "removed" ? "removed" : "split",
+            ...(isMode(parsed.mode) ? { mode: parsed.mode } : {}),
           },
         };
       }

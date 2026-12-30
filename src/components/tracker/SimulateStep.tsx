@@ -13,7 +13,15 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { comparisonRows, downloadCsv, downloadSummaryPdf, overlapRows } from "@/lib/exports";
+import type { DepartmentInsights } from "@/lib/department";
+import {
+  comparisonRows,
+  downloadCsv,
+  downloadSummaryPdf,
+  keyPersonRows,
+  overlapRows,
+  workloadRows,
+} from "@/lib/exports";
 import {
   METHOD_INFO,
   formatMoney,
@@ -30,6 +38,7 @@ export function SimulateStep({
   currency,
   method,
   onMethod,
+  insights,
 }: {
   scenarioName: string;
   sim: SimResult;
@@ -37,11 +46,36 @@ export function SimulateStep({
   currency: Currency;
   method: CostMethod;
   onMethod: (method: CostMethod) => void;
+  /** Present for a department / team review. */
+  insights?: DepartmentInsights;
 }) {
   const money = (value: number) => formatMoney(value, currency);
   const empty = sim.headcount === 0;
 
-  const tiles = [
+  const tiles = insights
+    ? [
+        {
+          label: "People",
+          value: String(sim.headcount),
+          hint: `${insights.groups.length} ${insights.groups.length === 1 ? "group" : "groups"} · payroll ${money(sim.payroll)}`,
+        },
+        {
+          label: "Open overlaps",
+          value: String(sim.openOverlaps),
+          hint: `of ${sim.overlaps.length} duplicated duties · ${sim.mergedCount} consolidated · ${sim.sharedCount} shared coverage`,
+        },
+        {
+          label: "Estimated duplicated cost",
+          value: money(sim.redundant),
+          hint: "an estimate of effort still duplicated",
+        },
+        {
+          label: "Single-owner duties",
+          value: String(insights.singleOwner.length),
+          hint: `key-person risk · ${insights.heavy.length} ${insights.heavy.length === 1 ? "person" : "people"} with a heavy load`,
+        },
+      ]
+    : [
     {
       label: "Headcount",
       value: String(sim.remainingHeadcount),
@@ -66,6 +100,17 @@ export function SimulateStep({
 
   return (
     <div className="space-y-8">
+      {insights ? (
+        <section className="panel p-6" aria-label="Assumptions">
+          <h2 className="text-lg font-semibold">How the estimate works</h2>
+          <p className="mt-2 max-w-3xl text-sm text-muted-foreground">
+            Each person's salary is divided evenly across their responsibilities. For a duplicated
+            duty, the share of everyone except its owner counts as estimated duplicated cost. A duty
+            you consolidate or mark as intentional shared coverage counts as zero. This is a rough
+            guide to where effort is doubled up, not a saving: payroll and headcount stay the same.
+          </p>
+        </section>
+      ) : (
       <section className="panel p-6" aria-label="Assumptions">
         <h2 className="text-lg font-semibold">Assumptions</h2>
         <p className="mt-1 text-sm text-muted-foreground">
@@ -97,6 +142,7 @@ export function SimulateStep({
           ))}
         </RadioGroup>
       </section>
+      )}
 
       <section aria-label="Scenario result">
         <h2 className="text-lg font-semibold">Result for "{scenarioName}"</h2>
@@ -116,19 +162,20 @@ export function SimulateStep({
       <section aria-label="Compare scenarios">
         <h2 className="text-lg font-semibold">Compare scenarios</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Savings are the payroll reduction compared with the base case. Add or duplicate scenarios
-          above to compare more plans.
+          {insights
+            ? "Compare reassignment plans. Cost freed is the estimated duplicated cost no longer open, compared with the base case. Duplicate a scenario above to try another plan."
+            : "Savings are the payroll reduction compared with the base case. Add or duplicate scenarios above to compare more plans."}
         </p>
         <div className="panel mt-5 overflow-x-auto">
           <Table>
             <TableHeader>
               <TableRow>
                 <TableHead>Scenario</TableHead>
-                <TableHead className="text-right">Headcount</TableHead>
+                <TableHead className="text-right">{insights ? "People" : "Headcount"}</TableHead>
                 <TableHead className="text-right">Total payroll</TableHead>
-                <TableHead className="text-right">Overlaps</TableHead>
-                <TableHead className="text-right">Redundant cost</TableHead>
-                <TableHead className="text-right">Savings vs base</TableHead>
+                <TableHead className="text-right">{insights ? "Open overlaps" : "Overlaps"}</TableHead>
+                <TableHead className="text-right">{insights ? "Est. duplicated cost" : "Redundant cost"}</TableHead>
+                <TableHead className="text-right">{insights ? "Est. cost freed vs base" : "Savings vs base"}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -147,9 +194,9 @@ export function SimulateStep({
                   <TableCell className="numeric text-right">{row.overlaps}</TableCell>
                   <TableCell className="numeric text-right">{money(row.redundant)}</TableCell>
                   <TableCell
-                    className={`numeric text-right ${row.savings > 0 ? "font-semibold text-success" : ""}`}
+                    className={`numeric text-right ${(insights ? row.costFreed : row.savings) > 0 ? "font-semibold text-success" : ""}`}
                   >
-                    {row.isBase ? "—" : money(row.savings)}
+                    {row.isBase ? "—" : money(insights ? row.costFreed : row.savings)}
                   </TableCell>
                 </TableRow>
               ))}
@@ -167,17 +214,37 @@ export function SimulateStep({
           <Button
             variant="outline"
             disabled={empty}
-            onClick={() => downloadCsv(overlapRows(sim), "overlaps.csv")}
+            onClick={() => downloadCsv(overlapRows(sim, insights), "overlaps.csv")}
           >
             <Download className="size-4" /> Overlaps (CSV)
           </Button>
           <Button
             variant="outline"
             disabled={empty}
-            onClick={() => downloadCsv(comparisonRows(comparison), "scenario-comparison.csv")}
+            onClick={() =>
+              downloadCsv(comparisonRows(comparison, insights ? "department" : "merger"), "scenario-comparison.csv")
+            }
           >
             <Download className="size-4" /> Scenario comparison (CSV)
           </Button>
+          {insights && (
+            <>
+              <Button
+                variant="outline"
+                disabled={empty}
+                onClick={() => downloadCsv(keyPersonRows(insights), "single-owner-responsibilities.csv")}
+              >
+                <Download className="size-4" /> Single-owner duties (CSV)
+              </Button>
+              <Button
+                variant="outline"
+                disabled={empty}
+                onClick={() => downloadCsv(workloadRows(insights), "workload-by-group.csv")}
+              >
+                <Download className="size-4" /> Workload by group (CSV)
+              </Button>
+            </>
+          )}
           <Button
             disabled={empty}
             onClick={() =>
@@ -187,6 +254,7 @@ export function SimulateStep({
                 currency,
                 sim,
                 comparison,
+                ...(insights ? { insights } : {}),
               }).catch(() => toast.error("The PDF couldn't be created. Please try again."))
             }
           >
