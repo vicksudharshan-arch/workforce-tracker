@@ -43,5 +43,3 @@ Results describe overlap and workload, not layoffs. Costs are labelled as estima
 
 - **Working:** merger mode; department mode with several thousand employees; scenarios; CSV and PDF export; zero-retention mode; Erase all data.
 - **Testing:** the latest test run covered Excel, CSV, TSV, TXT, JSON and pasted data in both modes, with totals checked against hand calculations on made-up data. Lovable reported all scenarios passing.
-- **Not yet verified:** AI matching in the latest round, and real HR exports from any vendor.
-- **Name:** renamed from Responsibility Mapper / Merger Role Overlap Tracker. The rename may still be rolling out, and saved data should still load.
